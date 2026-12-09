@@ -26,14 +26,14 @@ class UpdateProvider : FileProvider()
 class QrProvider : FileProvider()
 class MainActivity : FlutterActivity() {
     private var updater: NativeUpdater? = null
+    private var exports: RegistryExport? = null
     private var utilities: MethodChannel? = null
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        // Registry, owner identity, session and one-time pairing values must not
-        // appear in Android task thumbnails, screenshots or backups.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         updater = NativeUpdater(this,MethodChannel(messenger,"vn.fbmn.control/update")).also { it.bind() }
+        exports = RegistryExport(this,MethodChannel(messenger,"vn.fbmn.control/export")).also { it.bind() }
         utilities = MethodChannel(messenger,"vn.fbmn.control/tools").also { channel ->
             channel.setMethodCallHandler { call,result ->
                 try {
@@ -47,7 +47,6 @@ class MainActivity : FlutterActivity() {
                                 putBoolean("android.content.extra.IS_SENSITIVE",true)
                             }
                             clipboard.setPrimaryClip(clip)
-                            // Clear only our own unchanged clip; never erase unrelated clipboard data.
                             Handler(Looper.getMainLooper()).postDelayed({
                                 try {
                                     val current=clipboard.primaryClip
@@ -71,7 +70,6 @@ class MainActivity : FlutterActivity() {
                             val png = qr(raw)
                             if(call.method == "qr") result.success(png) else {
                                 val dir = File(cacheDir,"fbmn_qr").apply { mkdirs() }
-                                // Avoid replacing a file while another app has an outstanding URI.
                                 dir.listFiles()?.filter { it.name.endsWith(".png") && System.currentTimeMillis()-it.lastModified()>86400000L }?.forEach { it.delete() }
                                 val file = File(dir,UUID.randomUUID().toString()+".png").apply { writeBytes(png) }
                                 val uri = FileProvider.getUriForFile(this,packageName+".qr",file)
@@ -117,6 +115,7 @@ class MainActivity : FlutterActivity() {
         }
     }
     override fun cleanUpFlutterEngine(flutterEngine:FlutterEngine) {
+        exports?.unbind()
         updater?.unbind()
         utilities?.setMethodCallHandler(null)
         super.cleanUpFlutterEngine(flutterEngine)
