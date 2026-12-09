@@ -1,11 +1,13 @@
 import {Registry} from "./registry";
 import {Connector} from "./connector";
 import {AdminAuth} from "./admin-auth";
+import {RegistryOperations,linked} from "./registry-operations";
 import {server,limitedJson,Limiter} from "./http";
 import {Fault,object,exact,instanceId,integer,string,secret,digest,matches,denied,missing,invalid,checkedOrigin,publicLogo} from "./validation";
 export function controlService(registry:Registry,connector:Connector,admin:AdminAuth,resolverSecret:string){
   const hash=digest(secret(resolverSecret));
   const loginLimit=new Limiter();
+  const operations=new RegistryOperations(registry.db,admin.origin,registry.clock);
   return server(async(req,path,body,bearer)=>{
     if(req.method==="GET"&&path==="/health")return {ok:true};
     if(req.method!=="POST")throw missing();
@@ -27,10 +29,13 @@ export function controlService(registry:Registry,connector:Connector,admin:Admin
     const b=object(body);
     if(path==="/admin/v1/list"){
       exact(b,Object.hasOwn(b,"filter")?["query","offset","filter"]:["query","offset"]);
-      return registry.list(b.query===""?"":string(b.query,80),integer(b.offset,0),Object.hasOwn(b,"filter")?string(b.filter,16):"ALL");
+      const result=await registry.list(b.query===""?"":string(b.query,80),integer(b.offset,0),Object.hasOwn(b,"filter")?string(b.filter,16):"ALL");
+      return {...result,instances:result.instances.map(linked)};
     }
-    if(path==="/admin/v1/detail"){exact(b,["instanceId"]);return registry.detail(instanceId(b.instanceId));}
-    if(path==="/admin/v1/create")return registry.create(b,actor);
+    if(path==="/admin/v1/detail"){exact(b,["instanceId"]);return linked(await registry.detail(instanceId(b.instanceId)));}
+    if(path==="/admin/v1/create")return linked(await registry.create(b,actor));
+    if(path==="/admin/v1/export")return operations.export(b,actor);
+    if(path==="/admin/v1/onboarding"){exact(b,["instanceId"]);return operations.onboarding(instanceId(b.instanceId),actor);}
     if(path==="/admin/v1/pair"){exact(b,["instanceId"]);return registry.pairing(instanceId(b.instanceId),actor);}
     if(path==="/admin/v1/attest-initial-owner"){
       exact(b,["instanceId","ownerId","email","active","verificationRef"]);
