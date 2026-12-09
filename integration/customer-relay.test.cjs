@@ -186,8 +186,35 @@ test('actual Order + Relay HTTP: nonce, renewal, two NPPs, lost reply, outbox, s
     await dbs.a.nppAccessState.update({where:{id:'local'},data:{paused:false}});
     assert.equal((await deliverPushBatch(dbs.a,adapters.a.sender,clock,false,'relay')).accepted,1);
     assert.equal((await dbs.a.pushDelivery.findUniqueOrThrow({where:deliveryKey})).state,'SENT');
+    // Registration committed before PAUSE, but the handset may not have
+    // acknowledged epoch 5. Logout must recover it via a signed status
+    // and revoke precisely that epoch without permitting new registrations.
+    clock=await notification('a','logout-while-paused-a');
+    await enqueuePush(dbs.a,clock,false,'relay');
+    const logoutDelivery={notificationId_deviceId:{notificationId:'logout-while-paused-a',deviceId:'relay/'+device.id}};
+    assert.equal((await dbs.a.pushDelivery.findUniqueOrThrow({where:logoutDelivery})).state,'PENDING');
+    await dbs.a.nppAccessState.update({where:{id:'local'},data:{paused:true}});
+    const beforeCleanup=requests.length;
+    assert.equal((await request('a','challenge',signed('challenge','a',5))).body.error,'npp_paused');
+    assert.equal((await request('a','register',signed('register','a',5))).body.error,'npp_paused');
+    assert.equal((await request('a','status',signed('status','b',0))).status,400);
+    assert.equal((await request('a','status',proof(device,'status','npp-a',0,null,null,'foreign-user'))).status,400);
+    assert.equal(requests.length,beforeCleanup);
+    result=await request('a','status',signed('status','a',0));
+    assert.equal(result.status,200);assert.deepEqual(result.body,{bindingRevision:5,active:true});
+    assert.equal((await request('a','revoke',signed('revoke','a',4))).status,409);
+    binding=await dbs.a.deviceToken.findUniqueOrThrow({where:{id:'relay/'+device.id}});
+    assert.equal(binding.active,true);assert.equal(binding.token,relayReference(device.id,5));
     assert.deepEqual((await request('a','revoke',signed('revoke','a',5))).body,{bindingRevision:6,active:false});
+    assert.equal((await dbs.a.deviceToken.findUniqueOrThrow({where:{id:'relay/'+device.id}})).active,false);
+    assert.deepEqual((await request('a','status',signed('status','a',0))).body,{bindingRevision:6,active:false});
     assert.equal((await relayDb.execute('SELECT token_box FROM relay_registration')).rows[0].token_box,null);
+    await dbs.a.nppAccessState.update({where:{id:'local'},data:{paused:false}});
+    const afterCleanup=requests.length;
+    assert.equal((await deliverPushBatch(dbs.a,adapters.a.sender,clock,false,'relay')).accepted,0);
+    assert.equal(requests.length,afterCleanup);
+    assert.equal((await dbs.a.pushDelivery.findUniqueOrThrow({where:logoutDelivery})).state,'DISCARDED');
+    t.diagnostic('PAUSE preserves signed logout status/revoke but blocks challenge/register; stale revoke is harmless and RESUME cannot send the revoked pending delivery.');
     const rotated=fcmtoken+'-rotated';
     result=await request('a','challenge',signed('challenge','a',6,rotated));assert.equal(result.status,200);
     const rotatedProof=messages.at(-1).challenge;
