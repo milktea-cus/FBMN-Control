@@ -17,7 +17,7 @@ const {createDb}=require(join(root,'dist/src/db'));
 const {createApi}=require(join(root,'dist/src/server'));
 const {NeonAuth}=require(join(root,'dist/src/neon-auth'));
 const {CustomerRelay,customerRelayRoutes}=require(join(root,'dist/src/customer-relay'));
-const {deliverPushBatch}=require(join(root,'dist/src/push-worker'));
+const {enqueuePush,deliverPushBatch}=require(join(root,'dist/src/push-worker'));
 const {relayReference}=require(join(root,'dist/src/relay-reference'));
 const hash=v=>createHash('sha256').update(v).digest('hex');
 const secret=()=>randomBytes(32).toString('base64url');
@@ -170,12 +170,22 @@ test('actual Order + Relay HTTP: nonce, renewal, two NPPs, lost reply, outbox, s
     offline=true;assert.equal((await request('a','revoke',signed('revoke','a',4))).status,503);offline=false;
     assert.equal((await dbs.a.deviceToken.findUniqueOrThrow({where:{id:'relay/'+device.id}})).active,false);
     result=await request('a','register',signed('register','a',4));assert.equal(result.body.bindingRevision,5);
+    // Arrange otherwise-eligible, already queued work. An empty queue cannot
+    // prove PAUSE; exactly this row must send successfully after RESUME.
+    clock=await notification('a','paused-a');
+    await enqueuePush(dbs.a,clock,false,'relay');
+    const deliveryKey={notificationId_deviceId:{notificationId:'paused-a',deviceId:'relay/'+device.id}};
+    assert.equal((await dbs.a.pushDelivery.findUniqueOrThrow({where:deliveryKey})).state,'PENDING');
     await dbs.a.nppAccessState.update({where:{id:'local'},data:{paused:true}});
     const before=requests.length;
     assert.equal((await request('a','register',signed('register','a',5))).body.error,'npp_paused');
+    assert.equal((await deliverPushBatch(dbs.a,adapters.a.sender,clock,false,'relay')).claimed,0);
     assert.equal(requests.length,before);
-    assert.equal((await deliverPushBatch(dbs.a,adapters.a.sender,new Date(),false,'relay')).claimed,0);
+    const paused=await dbs.a.pushDelivery.findUniqueOrThrow({where:deliveryKey});
+    assert.equal(paused.state,'PENDING');assert.equal(paused.attempts,0);
     await dbs.a.nppAccessState.update({where:{id:'local'},data:{paused:false}});
+    assert.equal((await deliverPushBatch(dbs.a,adapters.a.sender,clock,false,'relay')).accepted,1);
+    assert.equal((await dbs.a.pushDelivery.findUniqueOrThrow({where:deliveryKey})).state,'SENT');
     assert.deepEqual((await request('a','revoke',signed('revoke','a',5))).body,{bindingRevision:6,active:false});
     assert.equal((await relayDb.execute('SELECT token_box FROM relay_registration')).rows[0].token_box,null);
     const rotated=fcmtoken+'-rotated';
@@ -190,7 +200,7 @@ test('actual Order + Relay HTTP: nonce, renewal, two NPPs, lost reply, outbox, s
     await dbs.a.user.update({where:{id:'same-user-id'},data:{active:false}});
     assert.equal((await request('a','status',signed('status','a',7))).status,403);
     assert.ok(!JSON.stringify(requests).includes('session-a'));assert.ok(!JSON.stringify(requests).includes('renewed-a'));
-    t.diagnostic('Stale logout cannot deactivate a newer epoch; offline revoke stops local delivery; pause, disabled users, token rotation and cross-scope credentials fail closed.');
+    t.diagnostic('Stale logout cannot deactivate a newer epoch; offline revoke stops local delivery; pause blocks eligible queued work, then resume delivers the same row.');
   }finally{
     await Promise.all(Object.values(servers).map(close));await close(relayHttp);
     await Promise.all(Object.values(dbs).map(db=>db.$disconnect()));relayDb?.close();rmSync(dir,{recursive:true,force:true});
