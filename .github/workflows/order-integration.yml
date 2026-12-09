@@ -21,11 +21,11 @@ jobs:
         with:
           path: control
           persist-credentials: false
-      - name: Checkout reviewed Order connector (not a floating branch)
+      - name: Checkout reviewed Order integration contract (immutable revision)
         uses: actions/checkout@v4
         with:
           repository: milktea-cus/FBMN-Order
-          ref: dd04f3062328118cf877d2ff58ccdbd157466497
+          ref: 63199fc783d1c78173877240915a00a9045e2d6a
           path: order
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -37,6 +37,6 @@ jobs:
       - name: Compile Order with its own generated Prisma client
         working-directory: order/backend
         run: npm ci && npm run db:generate && npm run build
-      - name: Real HTTP connector, resolver and two independent NPP databases
+      - name: Real connector, generated profiles and isolated cross-repository contracts
         working-directory: control
-        run: FBMN_ORDER_ROOT="$GITHUB_WORKSPACE/order/backend" node --test integration/order-connector.test.cjs
+        run: FBMN_ORDER_ROOT="$GITHUB_WORKSPACE/order/backend" node --test --test-concurrency=1 integration/*.test.cjs
