@@ -29,6 +29,8 @@ class ControlFailure implements Exception {
     'not_found' => 'Không tìm thấy hồ sơ.',
     'auth_unavailable' => 'Dịch vụ xác thực chưa khả dụng.',
     'invalid_response' => 'Phản hồi không hợp lệ.',
+    'onboarding_metadata_missing' => 'Hồ sơ còn thiếu Prisma workspace, loại chủ repo hoặc ID người phát hành.',
+    'export_too_large' => 'Bản xuất quá lớn. Hãy xuất riêng từng NPP; dữ liệu chưa bị cắt bớt.',
     _ => 'Không xác định được kết quả. Tải lại hồ sơ trước khi thử lại.',
   };
 }
@@ -64,7 +66,7 @@ class HttpControlClient implements ControlClient {
   final Uri? _origin;
   final Set<HttpClient> _active = {};
   bool _closed=false;
-  static const _actions = {'sign-in','sign-out','list','detail','create','pair','attest-initial-owner','command','route'};
+  static const _actions = {'sign-in','sign-out','list','detail','create','pair','attest-initial-owner','command','route','export','onboarding'};
   @override
   Future<Json> post(String action, Json body, {String? token}) async {
     final origin = _origin;
@@ -75,7 +77,6 @@ class HttpControlClient implements ControlClient {
       throw const ControlFailure('unauthorized',401);
     }
     if(_closed)throw const ControlFailure('unavailable');
-    // Each call owns its socket pool, so deadline/dispose cancels only its I/O.
     final http=HttpClient()..connectionTimeout=const Duration(seconds:8);
     _active.add(http);
     try {

@@ -1,0 +1,42 @@
+name: Order-Control integration
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: order-control-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  real-connector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      DATABASE_URL: file:./generate-only.db
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: control
+          persist-credentials: false
+      - name: Checkout reviewed Order connector (not a floating branch)
+        uses: actions/checkout@v4
+        with:
+          repository: milktea-cus/FBMN-Order
+          ref: dd04f3062328118cf877d2ff58ccdbd157466497
+          path: order
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile Control with its own generated Prisma client
+        working-directory: control
+        run: npm ci && npm run db:generate && npm run build
+      - name: Compile Order with its own generated Prisma client
+        working-directory: order/backend
+        run: npm ci && npm run db:generate && npm run build
+      - name: Real HTTP connector, resolver and two independent NPP databases
+        working-directory: control
+        run: FBMN_ORDER_ROOT="$GITHUB_WORKSPACE/order/backend" node --test integration/order-connector.test.cjs

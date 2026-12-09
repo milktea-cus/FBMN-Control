@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'control_api.dart';
 import 'native_tools.dart';
+import 'registry_tools.dart';
 import 'ui.dart';
 import 'update_page.dart';
 
 const fieldLabels=<String,String>{
   'displayName':'Tên NPP','repoFullName':'GitHub repository','repoId':'Repository ID','repoOwnerId':'Repository Owner ID',
+  'repoOwnerType':'Loại chủ repo (User/Organization)','releaseActorId':'GitHub ID người phát hành','prismaWorkspaceId':'Prisma workspace ID',
   'releaseIssue':'Issue phát hành','apiOrigin':'Backend API origin','prismaProjectId':'Prisma project ID','prismaServiceId':'Prisma service ID',
   'tursoUrl':'Turso endpoint (không token)','databaseProjectId':'Database project ID','databaseId':'Database ID',
   'cloudflareAccountId':'Cloudflare account ID','pagesProject':'Pages project','pagesOrigin':'Customer PWA origin',
@@ -17,7 +19,8 @@ const fieldLabels=<String,String>{
   'adminApplicationId':'Admin package ID','adminSignerSha256':'Admin signer SHA-256','adminVersion':'Phiên bản Admin',
   'backupReference':'Mã bản sao lưu','backupStatus':'Trạng thái backup','backupAt':'Thời điểm backup',
 };
-const requiredInventory=['displayName','repoFullName','repoId','repoOwnerId','releaseIssue','apiOrigin','prismaProjectId','prismaServiceId',
+const numericInventory={'repoId','repoOwnerId','releaseIssue','releaseActorId'};
+const requiredInventory=['displayName','repoFullName','repoId','repoOwnerId','repoOwnerType','releaseActorId','releaseIssue','apiOrigin','prismaWorkspaceId','prismaProjectId','prismaServiceId',
   'tursoUrl','databaseProjectId','databaseId','cloudflareAccountId','pagesProject','pagesOrigin','imageWorker','imageBucket','imageOrigin',
   'releaseWorker','releaseBucket','releaseOrigin','neonProjectId','neonAuthUrl','firebaseAdminProjectId','firebaseAdminAppId','adminApplicationId','adminSignerSha256'];
 const commandsVi={'PAUSE':'Tạm dừng NPP','RESUME':'Mở lại NPP','OWNER_LOCK':'Khóa Owner','OWNER_UNLOCK':'Mở khóa Owner',
@@ -86,6 +89,9 @@ class _RegistryHomeState extends State<RegistryHome>{
       Section('Super Admin',[InfoRow('Tài khoản',widget.session.email),const InfoRow('Ứng dụng','vn.fbmn.control'),
         const Text('Control không truy cập đơn hàng, khách hàng hoặc DB nghiệp vụ của NPP.'),
         OutlinedButton.icon(onPressed:widget.onLogout,icon:const Icon(Icons.logout),label:const Text('Đăng xuất'))]),
+      Section('Registry',[ListTile(contentPadding:EdgeInsets.zero,title:const Text('Xuất metadata Registry'),
+        subtitle:const Text('JSON có checksum, không chứa credential hoặc token'),trailing:const Icon(Icons.download),
+        onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>RegistryToolsPage(session:widget.session,onInvalid:widget.onInvalid))))]),
       Section('Customer dùng chung',[const InfoRow('Package Android','vn.fbmn.order'),
         const Text('Listing Google Play, signer, Firebase và origin nền tảng sẽ được xác nhận ở bước cấu hình hạ tầng. Chưa phát hành.')]),
       Section('Phát hành Control',[ListTile(contentPadding:EdgeInsets.zero,title:const Text('Kiểm tra cập nhật APK'),trailing:const Icon(Icons.chevron_right),
@@ -130,19 +136,20 @@ class _CreatePageState extends State<CreatePage>{
   String? error;
   @override void dispose(){for(final c in fields.values){c.dispose();}super.dispose();}
   Widget field(String k,String label,{bool optional=false})=>Padding(padding:const EdgeInsets.only(bottom:12),child:TextFormField(
-    controller:fields[k],enabled:!busy,autocorrect:false,keyboardType:['repoId','repoOwnerId','releaseIssue'].contains(k)?TextInputType.number:TextInputType.text,
+    controller:fields[k],enabled:!busy,autocorrect:false,keyboardType:numericInventory.contains(k)?TextInputType.number:TextInputType.text,
     decoration:InputDecoration(labelText:label),
     validator:(v){
       if(optional)return null;
       if(v==null||v.trim().isEmpty)return 'Bắt buộc';
-      if(['repoId','repoOwnerId','releaseIssue'].contains(k)&&(int.tryParse(v.trim())??0)<=0)return 'ID phải là số nguyên dương';
+      if(numericInventory.contains(k)&&(int.tryParse(v.trim())??0)<=0)return 'ID phải là số nguyên dương';
+      if(k=='repoOwnerType'&&!{'User','Organization'}.contains(v.trim()))return 'Nhập User hoặc Organization';
       return null;
     }));
   Future<void> submit()async{
     if(busy||!verified||form.currentState?.validate()!=true)return;
     setState((){busy=true;error=null;});
     try{
-      final inv=<String,dynamic>{for(final k in requiredInventory)k:['repoId','repoOwnerId','releaseIssue'].contains(k)?int.parse(fields[k]!.text.trim()):fields[k]!.text.trim()};
+      final inv=<String,dynamic>{for(final k in requiredInventory)k:numericInventory.contains(k)?int.parse(fields[k]!.text.trim()):fields[k]!.text.trim()};
       final id=fields['instanceId']!.text.trim(),ref=fields['verificationRef']!.text.trim(),logo=fields['logoKey']!.text.trim(),contact=fields['contact']!.text.trim();
       if(!await confirm(context,'Tạo hồ sơ NPP độc lập','Chỉ tạo registry và mã định tuyến PENDING. Không tạo repo, DB, tài khoản hay kích hoạt NPP.'))return;
       if(!mounted||!await ensureFresh(context,widget.session)||!mounted)return;
@@ -154,7 +161,7 @@ class _CreatePageState extends State<CreatePage>{
     finally{if(mounted)setState(()=>busy=false);}
   }
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Tạo hồ sơ NPP')),body:Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
-    const Text('Chỉ nhập metadata đã xác minh. Không nhập mật khẩu, token, private key hay chuỗi kết nối kèm secret. ID và đích hạ tầng không thể đổi tùy ý.'),
+    const Text('Nhập metadata đã xác minh một lần; Control sinh cấu hình repo/backend từ hồ sơ này. Không nhập mật khẩu, token, private key hay URL kèm secret. ID và đích hạ tầng không thể đổi tùy ý.'),
     const SizedBox(height:16),field('instanceId','ID NPP bất biến (ví dụ fbmn-mien-nam)'),
     for(final k in requiredInventory)field(k,fieldLabels[k]??k),
     field('logoKey','Đường dẫn ảnh logo công khai',optional:true),field('contact','Liên hệ',optional:true),
@@ -193,6 +200,8 @@ class _DetailPageState extends State<DetailPage>{
     finally{if(mounted&&serial==detailSerial)setState(()=>loading=false);}
   }
   bool get enabled=>!busy&&!loading&&!uncertain&&error==null;
+  Future<void> configuration()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>RegistryToolsPage(
+    session:widget.session,onInvalid:widget.onInvalid,instanceId:widget.instanceId)));
   Future<void> mutate(String action,Json body,String title,String explanation,{bool pair=false})async{
     if(!enabled)return;
     setState(()=>busy=true);
@@ -312,6 +321,7 @@ class _DetailPageState extends State<DetailPage>{
       case 3:
         final console=jsonMap(data['console']);
         return [Section('Manifest đã xác minh',[
+          action('Sinh cấu hình / xuất hồ sơ',configuration),
           for(final k in requiredInventory.where((k)=>!['adminApplicationId','adminSignerSha256'].contains(k)))InfoRow(fieldLabels[k]??k,inv[k]),
         ]),Section('Console / dịch vụ',[
           for(final item in console.entries)ListTile(contentPadding:EdgeInsets.zero,title:Text(item.key),subtitle:Text(display(item.value)),
@@ -330,7 +340,8 @@ class _DetailPageState extends State<DetailPage>{
         ]),Section('Backend / giao thức',[InfoRow('Build SHA',data['buildSha']),const InfoRow('Giao thức hỗ trợ','v1'),InfoRow('Repo',inv['repoFullName']),InfoRow('Issue',inv['releaseIssue'])])];
       default:
         return [Section('Sao lưu NPP',[InfoRow('Trạng thái báo về',obs['backupStatus']),InfoRow('Thời điểm',obs['backupAt']),InfoRow('Mã tham chiếu',obs['backupReference']),
-          const Text('Backup do hạ tầng NPP thực hiện; Control chỉ lưu metadata, không truy cập DB nghiệp vụ.')]),
+          const Text('Backup do hạ tầng NPP thực hiện; Control chỉ lưu metadata, không truy cập DB nghiệp vụ.'),
+          action('Xuất metadata hồ sơ',configuration)]),
           Section('Lịch sử lệnh (100 gần nhất)',[if(commands.isEmpty)const Text('Chưa có lệnh.'),
             for(final c in commands)Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
               InfoRow(commandsVi[c['type']]??display(c['type']),'${stateLabel(c['status'])} • revision ${display(c['revision'])}'),
@@ -343,6 +354,7 @@ class _DetailPageState extends State<DetailPage>{
     }
   }
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:Text(widget.instanceId),actions:[
+    IconButton(onPressed:enabled?configuration:null,icon:const Icon(Icons.download),tooltip:'Cấu hình & xuất hồ sơ'),
     IconButton(onPressed:busy||loading?null:load,icon:const Icon(Icons.refresh),tooltip:'Tải lại'),
   ]),body:Column(children:[
     Padding(padding:const EdgeInsets.symmetric(horizontal:12),child:Glass(child:SingleChildScrollView(scrollDirection:Axis.horizontal,

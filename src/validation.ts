@@ -72,11 +72,11 @@ export function checkedOrigin(v:unknown):string {
 export function inventoryFor(v:unknown):Metadata {
   const raw=object(v);
   const out:Metadata={};
-  const numbers=["repoId","repoOwnerId","releaseIssue"];
+  const numbers=["repoId","repoOwnerId","releaseIssue","releaseActorId"];
   const origins=["apiOrigin","pagesOrigin","imageOrigin","releaseOrigin"];
-  const ids=["prismaProjectId","prismaServiceId","pagesProject","imageWorker","imageBucket","releaseWorker","releaseBucket",
+  const ids=["prismaWorkspaceId","prismaProjectId","prismaServiceId","pagesProject","imageWorker","imageBucket","releaseWorker","releaseBucket",
     "neonProjectId","firebaseAdminProjectId","databaseProjectId","databaseId","backupReference"];
-  const allowed=new Set([...numbers,...origins,...ids,"repoFullName","displayName","tursoUrl","neonAuthUrl",
+  const allowed=new Set([...numbers,...origins,...ids,"repoFullName","repoOwnerType","displayName","tursoUrl","neonAuthUrl",
     "cloudflareAccountId","adminApplicationId","adminSignerSha256","firebaseAdminAppId","adminVersion","backupStatus","backupAt"]);
   for(const [k,x] of Object.entries(raw)){
     if(!allowed.has(k))throw invalid();
@@ -89,10 +89,9 @@ export function inventoryFor(v:unknown):Metadata {
     let ok=false;
     if(ids.includes(k))ok=id.test(x);
     else if(k==="repoFullName")ok=/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(x);
+    else if(k==="repoOwnerType")ok=x==="User"||x==="Organization";
     else if(k==="displayName")ok=x.length<=100&&x===x.trim();
     else if(k==="tursoUrl")ok=/^libsql:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.turso\.io$/.test(x);
-    // Match readNeonConfig's supported provider host/path forms, retaining
-    // canonical HTTPS syntax (no userinfo, port, query or fragment).
     else if(k==="neonAuthUrl")ok=/^https:\/\/[a-z0-9-]+\.neonauth\.[a-z0-9.-]+\.neon\.(tech|build)\/[a-zA-Z0-9_-]+\/auth\/?$/.test(x)&&validOrigin(new URL(x).origin);
     else if(k==="cloudflareAccountId")ok=/^[a-f0-9]{32}$/.test(x);
     else if(k==="adminApplicationId")ok=/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(x)&&!["vn.fbmn.order","vn.fbmn.control"].includes(x);
@@ -106,6 +105,8 @@ export function inventoryFor(v:unknown):Metadata {
   }
   for(const k of ["repoId","repoOwnerId","releaseIssue","repoFullName","displayName","apiOrigin","pagesOrigin","tursoUrl","neonAuthUrl","adminApplicationId"])
     if(!Object.hasOwn(out,k))throw invalid();
+  if(out.repoOwnerType!==undefined&&out.releaseActorId!==undefined&&
+    ((out.repoOwnerType==="User")!==(out.repoOwnerId===out.releaseActorId)))throw invalid();
   return out;
 }
 
@@ -115,7 +116,6 @@ export function sameTargets(expected:Metadata,observed:Metadata){
   return [...keys].every(k=>dynamic.has(k)||(k==="neonAuthUrl"?String(expected[k]).replace(/\/$/,"")===String(observed[k]).replace(/\/$/,""):expected[k]===observed[k]));
 }
 export function readyInventory(m:Metadata){
-  // Every route-critical target and independent provider identity is required.
   for(const k of ["imageOrigin","releaseOrigin","prismaProjectId","prismaServiceId","databaseProjectId","databaseId",
     "cloudflareAccountId","pagesProject","imageWorker","imageBucket","releaseWorker","releaseBucket","neonProjectId",
     "firebaseAdminProjectId","firebaseAdminAppId","adminSignerSha256"])
@@ -132,7 +132,6 @@ export function publicLogo(v:unknown):string|null{
   return s;
 }
 export function resources(m:Metadata){
-  // Account IDs may be shared by provider design; resources within them may not.
   return [
     "repo:"+m.repoId,"repo-name:"+String(m.repoFullName).toLowerCase(),
     "prisma-project:"+m.prismaProjectId,"prisma-service:"+m.prismaServiceId,
