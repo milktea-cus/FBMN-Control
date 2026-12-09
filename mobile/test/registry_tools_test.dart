@@ -37,9 +37,16 @@ void main(){
     await tester.tap(find.text('Tạo bản xuất metadata'));await tester.pumpAndSettle();
     expect(api.calls,['sign-in','export']);
     await tester.ensureVisible(find.text('Lưu / chia sẻ file JSON'));
-    await tester.tap(find.text('Lưu / chia sẻ file JSON'));await tester.pumpAndSettle();
+    await tester.tap(find.text('Lưu / chia sẻ file JSON'));
+    // The busy indicator intentionally keeps animating until the user confirms.
+    // Pump the dialog transition, not pumpAndSettle on that indeterminate spinner.
+    await tester.pump();await tester.pump(const Duration(milliseconds:300));
+    expect(find.byType(AlertDialog),findsOneWidget);
+    expect(find.byType(LinearProgressIndicator),findsOneWidget);
     expect(shared,isNull);
     await tester.tap(find.text('Xác nhận'));await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog),findsNothing);
+    expect(find.byType(LinearProgressIndicator),findsNothing);
     expect(shared?.method,'share');
     final args=Map<String,dynamic>.from(shared!.arguments as Map);
     expect(args['kind'],'registry');

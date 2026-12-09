@@ -261,16 +261,26 @@ test('actual Order connector + Control HTTP: two isolated NPPs, durable recovery
     assert.equal((await a.nppAccessState.findUniqueOrThrow({where: {id: 'local'}})).paused, false);
     assert.equal(await b.controlCommandReceipt.count(), 0);
 
+    // The expired PAUSE leaves Registry desiredPaused=true. Clear it through the
+    // real command/ACK path so an unrelated pause cannot make REVOKE look correct.
+    await issue('RESUME', {expectedAccessRevision: currentAccess.revision});
+    assert.equal((await db.instance.findUniqueOrThrow({where: {id: 'npp-a'}})).desiredPaused, false);
+    assert.equal((await post(localResolver, '/api/v1/resolve', {code: routeA.code, protocolVersion: 1})).status, 200);
+    assert.equal((await db.routeCode.findFirstOrThrow({where: {instanceId: 'npp-a', code: routeA.code}})).state, 'ACTIVE');
     await route('REVOKE');
+    assert.equal((await db.routeCode.findFirstOrThrow({where: {instanceId: 'npp-a', code: routeA.code}})).state, 'REVOKED');
     assert.equal((await post(localResolver, '/api/v1/resolve', {code: routeA.code, protocolVersion: 1})).status, 404);
     await close(control); await db.$disconnect();
     db = createDb(urls.control); await openControl();
     await restartA(); await tickA();
     assert.equal((await registry.detail('npp-a')).owner.id, nextOwner);
     assert.equal((await registry.detail('npp-a')).generation, 2);
+    assert.equal((await a.nppAccessState.findUniqueOrThrow({where: {id: 'local'}})).paused, false);
+    assert.equal((await db.routeCode.findFirstOrThrow({where: {instanceId: 'npp-a', code: routeA.code}})).state, 'REVOKED');
     assert.equal((await post(localResolver, '/api/v1/resolve', {code: routeA.code, protocolVersion: 1})).status, 404);
     const detail = JSON.stringify(await registry.detail('npp-a'));
     const stored = await db.instance.findUniqueOrThrow({where: {id: 'npp-a'}});
+    assert.equal(stored.desiredPaused, false);
     for (const value of [...privateValues, stored.credentialHash]) assert.ok(!detail.includes(value), 'registry detail must not disclose secrets or hashes');
     assert.ok(!JSON.stringify(publicRoute).includes('inventory'));
     t.diagnostic('Credential rotation, replay rejection, Owner replacement, metadata heartbeat, expiry and route revocation survive real Control/NPP DB-client restarts.');
