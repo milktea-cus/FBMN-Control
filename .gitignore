@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+*.db
+*.db-*
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
