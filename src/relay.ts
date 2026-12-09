@@ -1,7 +1,7 @@
 import {createHash,createHmac,createCipheriv,createDecipheriv,createPublicKey,randomBytes,verify} from "node:crypto";
 import type {Client,Transaction} from "@libsql/client" with {"resolution-mode":"import"};
 import {server,Limiter} from "./http";
-import {Fault,object,exact,instanceId,identifier,integer,string,instant,subject,secret,digest,matches,invalid,denied,conflict,missing} from "./validation";
+import {Fault,object,exact,instanceId,identifier,integer,string,instant,subject,secret,newSecret,digest,matches,invalid,denied,conflict,missing} from "./validation";
 export type RelayMessage={token:string;instanceId:string;bindingRevision:number;challenge?:{id:string;nonce:string;installationId:string}};
 export type SendResult="accepted"|"unregistered"|"retry"|{retryAfterMs:number};
 type Sender=(message:RelayMessage)=>Promise<SendResult>;

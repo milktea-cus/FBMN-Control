@@ -32,7 +32,7 @@ test("Relay: signed installation switch, replay, revocation, cross-NPP and outag
     assert.equal((await db.execute("SELECT count(*) AS n FROM relay_token_claim")).rows[0]?.n,0);
     const started=await relay.call("challenge",proof("challenge","npp-a",0),a);
     const ch=challenges[0]!.challenge!;
-    assert.equal(ch.id,started.challengeId);assert.ok(!JSON.stringify(started).includes(ch.nonce));
+    assert.ok("challengeId" in started);assert.equal(ch.id,started.challengeId);assert.ok(!JSON.stringify(started).includes(ch.nonce));
     await assert.rejects(relay.call("register",proof("register","npp-a",0,token,{id:ch.id,nonce:newSecret()}),a));
     await assert.rejects(relay.call("register",proof("register","npp-b",0,token,ch),b));
     assert.deepEqual(await relay.call("register",proof("register","npp-a",0,token,ch),a),{bindingRevision:1,active:true});
