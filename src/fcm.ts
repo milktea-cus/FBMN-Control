@@ -1,6 +1,7 @@
 import {createPrivateKey,sign} from "node:crypto";
 import {limitedJson} from "./http";
 import {object,invalid} from "./validation";
+import type {RelayMessage,SendResult} from "./relay";
 const oauth="https://oauth2.googleapis.com/token",scope="https://www.googleapis.com/auth/firebase.messaging";
 const b64=(v:unknown)=>Buffer.from(JSON.stringify(v)).toString("base64url");
 export function customerSender(raw:unknown,project:string,request:typeof fetch=fetch){
@@ -24,17 +25,23 @@ export function customerSender(raw:unknown,project:string,request:typeof fetch=f
     cache={token:b.access_token,until:Date.now()+b.expires_in*1000};return cache.token;
   }
   const minute=60000;
-  return async(m:{token:string;instanceId:string;bindingRevision:number}):Promise<"accepted"|"unregistered"|"retry">=>{
+  return async(m:RelayMessage):Promise<SendResult>=>{
     try{
       const r=await request("https://fcm.googleapis.com/v1/projects/"+project+"/messages:send",{method:"POST",
         redirect:"error",signal:AbortSignal.timeout(8000),headers:{Authorization:"Bearer "+await access(),"Content-Type":"application/json"},
-        body:JSON.stringify({message:{token:m.token,data:{kind:"refresh",instanceId:m.instanceId,bindingRevision:String(m.bindingRevision)},android:{priority:"NORMAL",ttl:"60s"}}})});
+        body:JSON.stringify({message:{token:m.token,data:m.challenge?{kind:"token_proof",instanceId:m.instanceId,bindingRevision:String(m.bindingRevision),installationId:m.challenge.installationId,challengeId:m.challenge.id,nonce:m.challenge.nonce}:{kind:"refresh",instanceId:m.instanceId,bindingRevision:String(m.bindingRevision)},android:{priority:"NORMAL",ttl:"60s"}}})});
       if(r.ok){await r.body?.cancel();return "accepted";}
       if(r.status===401)cache=null;
-      if(r.status===404){
+      const retry=r.headers.get("retry-after");
+      if(r.status===404||r.status===400){
         const b=object(await limitedJson(r)),e=object(b.error);
-        if(Array.isArray(e.details)&&e.details.some(x=>x&&typeof x==="object"&&x.errorCode==="UNREGISTERED"&&x["@type"]==="type.googleapis.com/google.firebase.fcm.v1.FcmError"))return "unregistered";
+        if(Array.isArray(e.details)&&e.details.some(x=>x&&typeof x==="object"&&x["@type"]==="type.googleapis.com/google.firebase.fcm.v1.FcmError"&&
+          (r.status===404&&x.errorCode==="UNREGISTERED"||r.status===400&&x.errorCode==="INVALID_ARGUMENT"&&typeof e.message==="string"&&/registration token is not a valid FCM registration token/i.test(e.message))))return "unregistered";
       }else await r.body?.cancel();
+      if(retry&&(r.status===429||r.status===503)){
+        const delay=/^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now();
+        if(Number.isFinite(delay)&&delay>0)return {retryAfterMs:delay};
+      }
     }catch{}
     return "retry";
   };

@@ -14,8 +14,11 @@ async function main(env:NodeJS.ProcessEnv){
     if(!env.FBMN_RELAY_DB_URL?.startsWith("file:")||env.FBMN_RELAY_DB_URL===env.DATABASE_URL)throw Error("Separate local relay database required");
     const {createClient}=await import("@libsql/client");
     const db=createClient({url:env.FBMN_RELAY_DB_URL});
-    const control=await db.execute("SELECT name FROM sqlite_master WHERE name='Instance'");
-    if(control.rows.length)throw Error("Registry cannot store push tokens");
+    const existing=await db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger') AND name NOT LIKE 'sqlite_%'");
+    const allowed=new Set(["relay_registration","relay_request","relay_delivery","relay_token_claim","relay_challenge"]);
+    if(existing.rows.some(row=>!allowed.has(String(row.name)))||
+      existing.rows.length>0&&!["relay_registration","relay_request","relay_delivery","relay_token_claim"].every(name=>existing.rows.some(row=>row.name===name)))
+      throw Error("Separate relay database required");
     await db.executeMultiple(readFileSync("relay/schema.sql","utf8"));
     const relay=new Relay(db,JSON.parse(env.FBMN_RELAY_SCOPES_JSON??"null"),Buffer.from(secret(env.FBMN_RELAY_WRAP_KEY),"base64url"),async()=>"retry");
     // Local-only runtime never calls a real Firebase project.

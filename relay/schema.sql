@@ -20,3 +20,11 @@ CREATE TABLE IF NOT EXISTS relay_delivery (
 CREATE INDEX IF NOT EXISTS relay_delivery_due ON relay_delivery(state,lease_until,expires_at);
 
 CREATE TABLE IF NOT EXISTS relay_token_claim (token_hash TEXT PRIMARY KEY NOT NULL, installation_id TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS relay_challenge (
+  id TEXT PRIMARY KEY NOT NULL, instance_id TEXT NOT NULL, installation_id TEXT NOT NULL,
+  user_hash TEXT NOT NULL, token_hash TEXT NOT NULL, revision INTEGER NOT NULL,
+  nonce_hash TEXT NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS relay_challenge_expiry ON relay_challenge(expires_at);
+CREATE INDEX IF NOT EXISTS relay_delivery_expiry ON relay_delivery(expires_at);

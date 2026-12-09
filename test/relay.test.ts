@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {generateKeyPairSync,sign,createHash,randomUUID,randomBytes} from "node:crypto";
-import {Relay} from "../src/relay";
+import {Relay,type RelayMessage} from "../src/relay";
 import {Fault,newSecret,digest} from "../src/validation";
 
 test("Relay: signed installation switch, replay, revocation, cross-NPP and outage isolation",async()=>{
@@ -16,18 +16,27 @@ test("Relay: signed installation switch, replay, revocation, cross-NPP and outag
   const installationId=createHash("sha256").update(der).digest("hex"),publicKey=der.toString("base64url"),token="test-token-abcdef-12345678901234567890";
   let now=Date.now(),offline=true;
   const sent:{instanceId:string;bindingRevision:number;token:string}[]=[];
-  const sender=async(m:typeof sent[number])=>{if(offline)return "retry" as const;sent.push(m);return "accepted" as const;};
+  const challenges:RelayMessage[]=[];
+  const sender=async(m:RelayMessage)=>{if(m.challenge){challenges.push(m);return "accepted" as const;}if(offline)return "retry" as const;sent.push(m);return "accepted" as const;};
   let relay=new Relay(db,scopes,wrap,sender,()=>now);
-  function proof(endpoint:string,id:string,revision:number,rawToken=token){
+  function proof(endpoint:string,id:string,revision:number,rawToken=token,challenge?:{id:string;nonce:string}){
     const p={instanceId:id,requestId:randomUUID(),issuedAt:new Date(now).toISOString(),userId:"same-user-id",installationId,publicKey,expectedRevision:revision};
-    const canonical=JSON.stringify(["fbmn-relay-v1",endpoint,id,p.requestId,p.issuedAt,installationId,p.userId,revision,endpoint==="register"?rawToken:null]);
-    return {...p,...(endpoint==="register"?{token:rawToken}:{}),signature:sign("sha256",Buffer.from(canonical),pair.privateKey).toString("base64url")};
+    const canonical=JSON.stringify(["fbmn-relay-v1",endpoint,id,p.requestId,p.issuedAt,installationId,p.userId,revision,["register","challenge"].includes(endpoint)?rawToken:null,...(challenge?[challenge.id,challenge.nonce]:[])]);
+    return {...p,...(["register","challenge"].includes(endpoint)?{token:rawToken}:{}),...(challenge?{challengeId:challenge.id,challengeNonce:challenge.nonce}:{}),signature:sign("sha256",Buffer.from(canonical),pair.privateKey).toString("base64url")};
   }
   const enqueue=(id:string,revision:number,deliveryId=randomUUID())=>({instanceId:id,requestId:randomUUID(),issuedAt:new Date(now).toISOString(),userId:"same-user-id",installationId,bindingRevision:revision,deliveryId});
   try{
     const reg=proof("register","npp-a",0);
     await assert.rejects(relay.call("register",reg,b),(e:unknown)=>e instanceof Fault&&e.status===401);
-    assert.deepEqual(await relay.call("register",reg,a),{bindingRevision:1,active:true});
+    await assert.rejects(relay.call("register",reg,a),(e:unknown)=>e instanceof Fault&&e.code==="token_proof_required");
+    assert.equal((await db.execute("SELECT count(*) AS n FROM relay_token_claim")).rows[0]?.n,0);
+    const started=await relay.call("challenge",proof("challenge","npp-a",0),a);
+    const ch=challenges[0]!.challenge!;
+    assert.equal(ch.id,started.challengeId);assert.ok(!JSON.stringify(started).includes(ch.nonce));
+    await assert.rejects(relay.call("register",proof("register","npp-a",0,token,{id:ch.id,nonce:newSecret()}),a));
+    await assert.rejects(relay.call("register",proof("register","npp-b",0,token,ch),b));
+    assert.deepEqual(await relay.call("register",proof("register","npp-a",0,token,ch),a),{bindingRevision:1,active:true});
+    assert.equal((await db.execute("SELECT count(*) AS n FROM relay_challenge")).rows[0]?.n,0);
     await assert.rejects(relay.call("register",reg,a));
     const row=(await db.execute("SELECT * FROM relay_registration")).rows[0]!;
     assert.ok(!JSON.stringify(row).includes(token));assert.notEqual(row.user_hash,"same-user-id");
