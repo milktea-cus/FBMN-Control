@@ -11,12 +11,16 @@ class ExportFixture implements ControlClient {
   @override Future<Json> post(String action,Json body,{String? token})async{
     calls.add(action);
     if(action=='sign-in')return {'sessionToken':'fixture.private-session','actor':{'subject':'operator','email':body['email']}};
-    if(action=='export')return {'snapshot':{'schemaVersion':1,'kind':'fbmn-registry-metadata',
-      'exportedAt':'2026-12-09T00:00:00.000Z','count':1,'entries':[{'instanceId':'npp-a'}]},'sha256':'a'*64};
-    if(action=='onboarding')return {'schemaVersion':1,'instanceId':'npp-a','productionEnabled':false,'files':{
-      'config/instance.json':{'schemaVersion':1,'instanceId':'npp-a','productionEnabled':unsafeBundle,'connector':{'enabled':false}},
-      'backend/instance.public.json':{'schemaVersion':1,'instanceId':'npp-a','controlOrigin':'https://control.example.com','inventory':{}},
-    }};
+    if(action=='export') {
+      return {'snapshot':{'schemaVersion':1,'kind':'fbmn-registry-metadata',
+        'exportedAt':'2026-12-09T00:00:00.000Z','count':1,'entries':[{'instanceId':'npp-a'}]},'sha256':'a'*64};
+    }
+    if(action=='onboarding') {
+      return {'schemaVersion':1,'instanceId':'npp-a','productionEnabled':false,'files':{
+        'config/instance.json':{'schemaVersion':1,'instanceId':'npp-a','productionEnabled':unsafeBundle,'connector':{'enabled':false}},
+        'backend/instance.public.json':{'schemaVersion':1,'instanceId':'npp-a','controlOrigin':'https://control.example.com','inventory':{}},
+      }};
+    }
     throw const ControlFailure('invalid_request');
   }
   @override void close(){}
