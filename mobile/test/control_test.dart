@@ -5,9 +5,10 @@ import 'package:fbmn_control/main.dart';
 
 class Fixture implements ControlClient {
   final calls=<String>[];
+  final tokens=<String?>[];
   bool deny=false;
   @override Future<Json> post(String action,Json body,{String? token})async{
-    calls.add(action);
+    calls.add(action);tokens.add(token);
     if(action=='sign-in')return {'sessionToken':'fixture.signed','actor':{'subject':'super-admin','email':body['email']}};
     if(deny)throw const ControlFailure('unauthorized',401);
     if(action=='list'){
@@ -35,6 +36,7 @@ void main(){
     await expectLater(session.call('command',{}),throwsA(isA<ControlFailure>()));
     expect(session.authenticated,false);
     expect(api.calls.where((x)=>x=='command').length,1);
+    expect(api.tokens,[null,'fixture.signed']);
   });
   testWidgets('Super Admin sign-in opens NPP registry without public signup',(tester)async{
     final api=Fixture();
@@ -49,5 +51,6 @@ void main(){
     await tester.pumpAndSettle();
     expect(find.text('NPP A'),findsOneWidget);
     expect(api.calls,containsAllInOrder(['sign-in','list']));
+    expect(api.tokens.take(2),[null,'fixture.signed']);
   });
 }

@@ -6,7 +6,7 @@ export class AdminAuth {
   private readonly allowed:Map<string,string>;
   constructor(readonly provider:string,readonly origin:string,raw:unknown,readonly transport:typeof fetch=fetch){
     if(!/^https:\/\/[a-z0-9-]+\.neonauth\.[a-z0-9.-]+\.neon\.(tech|build)\/[a-zA-Z0-9_-]+\/auth$/.test(provider))throw invalid();
-    checkedOrigin(origin);
+    checkedOrigin(new URL(provider).origin);checkedOrigin(origin);
     if(!Array.isArray(raw)||!raw.length||raw.length>20)throw invalid();
     this.allowed=new Map();
     for(const v of raw){const a=object(v);exact(a,["subject","email"]);const id=subject(a.subject),address=email(a.email);
@@ -62,14 +62,20 @@ export class AdminAuth {
       redirect:"error",cache:"no-store",signal:AbortSignal.timeout(8000)});}catch{throw new Fault(503,"auth_unavailable");}
     if(response.status===401||response.status===403){await response.body?.cancel();throw denied();}
     if(!response.ok){await response.body?.cancel();throw new Fault(503,"auth_unavailable");}
-    const raw=await limitedJson(response);
-    if(raw===null)throw denied();
-    const b=object(raw);if(b.user===null||b.session===null)throw denied();
-    const u=object(b.user),s=object(b.session);
-    const id=subject(u.id),address=email(typeof u.email==="string"?u.email.trim().toLowerCase():u.email);
-    const exp=Date.parse(string(s.expiresAt,60)),created=typeof s.createdAt==="string"?Date.parse(s.createdAt):NaN,now=Date.now();
-    if(u.emailVerified!==true||s.userId!==id||this.allowed.get(id)!==address||!Number.isFinite(exp)||exp<=now)throw denied();
-    if(write&&(!Number.isFinite(created)||created>now||created<now-300000))throw new Fault(403,"reauth_required");
-    return {subject:id,email:address};
+    try{
+      const raw=await limitedJson(response);
+      if(raw===null)throw denied();
+      const b=object(raw);if(b.user===null||b.session===null)throw denied();
+      const u=object(b.user),s=object(b.session);
+      const id=subject(u.id),address=email(typeof u.email==="string"?u.email.trim().toLowerCase():u.email);
+      const exp=Date.parse(string(s.expiresAt,60)),created=Date.parse(string(s.createdAt,60)),now=Date.now();
+      if(typeof u.emailVerified!=="boolean"||typeof s.userId!=="string"||!Number.isFinite(exp)||!Number.isFinite(created))throw invalid();
+      if(u.emailVerified!==true||s.userId!==id||this.allowed.get(id)!==address||exp<=now)throw denied();
+      if(write&&(created>now||created<now-300000))throw new Fault(403,"reauth_required");
+      return {subject:id,email:address};
+    }catch(e){
+      if(e instanceof Fault&&(e.status===401||e.status===403))throw e;
+      throw new Fault(503,"auth_unavailable");
+    }
   }
 }

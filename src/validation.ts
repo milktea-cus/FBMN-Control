@@ -93,7 +93,7 @@ export function inventoryFor(v:unknown):Metadata {
     else if(k==="tursoUrl")ok=/^libsql:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.turso\.io$/.test(x);
     // Match readNeonConfig's supported provider host/path forms, retaining
     // canonical HTTPS syntax (no userinfo, port, query or fragment).
-    else if(k==="neonAuthUrl")ok=/^https:\/\/[a-z0-9-]+\.neonauth\.[a-z0-9.-]+\.neon\.(tech|build)\/[a-zA-Z0-9_-]+\/auth\/?$/.test(x);
+    else if(k==="neonAuthUrl")ok=/^https:\/\/[a-z0-9-]+\.neonauth\.[a-z0-9.-]+\.neon\.(tech|build)\/[a-zA-Z0-9_-]+\/auth\/?$/.test(x)&&validOrigin(new URL(x).origin);
     else if(k==="cloudflareAccountId")ok=/^[a-f0-9]{32}$/.test(x);
     else if(k==="adminApplicationId")ok=/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$/.test(x)&&!["vn.fbmn.order","vn.fbmn.control"].includes(x);
     else if(k==="adminSignerSha256")ok=/^[a-f0-9]{64}$/.test(x);
@@ -102,7 +102,7 @@ export function inventoryFor(v:unknown):Metadata {
     else if(k==="backupStatus")ok=["verified","unverified","failed"].includes(x);
     else if(k==="backupAt")ok=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(x)&&Number.isFinite(Date.parse(x));
     if(!ok||/tando|tan-do|ik5uf7pptx22qo81b0vzfr2e/i.test(x))throw invalid();
-    out[k]=x;
+    out[k]=k==="neonAuthUrl"?x.replace(/\/$/,""):x;
   }
   for(const k of ["repoId","repoOwnerId","releaseIssue","repoFullName","displayName","apiOrigin","pagesOrigin","tursoUrl","neonAuthUrl","adminApplicationId"])
     if(!Object.hasOwn(out,k))throw invalid();
@@ -112,7 +112,7 @@ export function inventoryFor(v:unknown):Metadata {
 const dynamic=new Set(["adminVersion","backupReference","backupStatus","backupAt"]);
 export function sameTargets(expected:Metadata,observed:Metadata){
   const keys=new Set([...Object.keys(expected),...Object.keys(observed)]);
-  return [...keys].every(k=>dynamic.has(k)||expected[k]===observed[k]);
+  return [...keys].every(k=>dynamic.has(k)||(k==="neonAuthUrl"?String(expected[k]).replace(/\/$/,"")===String(observed[k]).replace(/\/$/,""):expected[k]===observed[k]));
 }
 export function readyInventory(m:Metadata){
   // Every route-critical target and independent provider identity is required.
@@ -140,7 +140,7 @@ export function resources(m:Metadata){
     "neon-project:"+m.neonProjectId,"neon-url:"+String(m.neonAuthUrl).replace(/\/$/,""),
     "firebase:"+m.firebaseAdminProjectId,"firebase-app:"+m.firebaseAdminAppId,
     "android:"+m.adminApplicationId,"signer:"+m.adminSignerSha256,
-    ...["apiOrigin","pagesOrigin","imageOrigin","releaseOrigin"].map(k=>"origin:"+m[k]),
+    ...["apiOrigin","pagesOrigin","imageOrigin","releaseOrigin"].map(k=>"origin:"+m[k]),"origin:"+new URL(String(m.neonAuthUrl)).origin,
     ...["pagesProject","imageWorker","releaseWorker","imageBucket","releaseBucket"].map(k=>k.replace(/^(image|release)/,"")+":"+m.cloudflareAccountId+":"+m[k]),
   ];
 }

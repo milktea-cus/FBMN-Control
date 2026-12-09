@@ -10,3 +10,7 @@ dist/
 *.p12
 *.jks
 *.keystore
+
+key.properties
+*-firebase-adminsdk-*.json
+*service-account*.json

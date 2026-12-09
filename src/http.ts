@@ -16,7 +16,7 @@ async function input(req:IncomingMessage):Promise<unknown>{
   if(req.method==="GET")return {};
   if(req.headers["content-type"]?.split(";")[0]?.trim()!=="application/json")throw invalid();
   const parts:Buffer[]=[];let bytes=0;
-  for await(const chunk of req){
+  for await(const chunk of req.iterator({destroyOnReturn:false})){
     const b=Buffer.from(chunk);bytes+=b.length;
     if(bytes>65536)throw new Fault(413,"body_too_large");parts.push(b);
   }
@@ -44,7 +44,7 @@ export function server(handler:Handler,limit=240){
   const result=createServer(async(req,res)=>{
     const send=(status:number,value:unknown)=>{
       if(res.destroyed||res.writableEnded)return;
-      res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store",
+      res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store",...(status===413?{Connection:"close"}:{}),
         "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"});
       res.end(JSON.stringify(value));
     };

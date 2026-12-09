@@ -28,6 +28,7 @@ class _UpdatePageState extends State<UpdatePage>{
     if(busy)return;
     setState((){busy=true;error=null;progress=null;});
     var recheck=false;
+    final previous=offer;
     try{
       final result=await tools.update(action,action=='check'?{}:{'versionCode':offer!['versionCode'],'sha256':offer!['sha256']});
       if(!mounted)return;
@@ -44,7 +45,12 @@ class _UpdatePageState extends State<UpdatePage>{
       });}
     }catch(_){if(mounted)setState((){ready=false;error='Chưa có nguồn phát hành Control đã cấu hình hoặc không kiểm tra được APK.';});}
     finally{if(mounted)setState(()=>busy=false);}
-    if(recheck&&mounted)await run('check');
+    if(recheck&&mounted){
+      await run('check');
+      if(mounted&&offer!=null&&offer?['versionCode']==previous?['versionCode']&&offer?['sha256']==previous?['sha256']){
+        setState((){ready=false;error='Máy chủ vẫn công bố bản APK chưa tải được. Thử lại sau.';});
+      }
+    }
   }
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Cập nhật Control')),body:ListView(padding:const EdgeInsets.all(20),children:[
     const Text('APK Control độc lập. Chỉ cài bản mới hơn, đúng package, SHA-256 và chứng thư ký của ứng dụng hiện tại.'),

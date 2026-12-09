@@ -12,7 +12,7 @@ import {Registry} from "../src/registry";
 import {Connector} from "../src/connector";
 import {AdminAuth} from "../src/admin-auth";
 import {controlService,resolverService} from "../src/service";
-import {Fault,newSecret} from "../src/validation";
+import {Fault,newSecret,inventoryFor,sameTargets} from "../src/validation";
 
 const actor={subject:"platform-admin",email:"platform@example.com"};
 function inventory(id:string){
@@ -36,7 +36,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
   const migration=spawnSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},encoding:"utf8"});
   assert.equal(migration.status,0,migration.stderr);
   const db=createDb(url);
-  let now=Date.now(),registry=new Registry(db,"https://links.example.com",()=>new Date(now)),connector=new Connector(db,()=>new Date(now));
+  let now=Date.now()-1200002,registry=new Registry(db,"https://links.example.com",()=>new Date(now)),connector=new Connector(db,()=>new Date(now));
   const aa={id:"npp-a",credentialId:randomUUID(),generation:1,secret:newSecret()},bb={id:"npp-b",credentialId:randomUUID(),generation:1,secret:newSecret()};
   const envelope=(n:typeof aa,extra:object={})=>({protocolVersion:1,instanceId:n.id,requestId:randomUUID(),credentialId:n.credentialId,generation:n.generation,...extra});
   const call=(n:typeof aa,endpoint:string,extra:object={},secret=n.secret)=>connector.call(endpoint,envelope(n,extra),secret);
@@ -63,7 +63,9 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     const pa=await registry.pairing(aa.id,actor),pb=await registry.pairing(bb.id,actor);
     await assert.rejects(enroll(bb,pa.enrollmentSecret),expect(401));
     await assert.rejects(enroll(aa,pa.enrollmentSecret,inventory(bb.id)),expect(409));
-    await enroll(aa,pa.enrollmentSecret);await enroll(bb,pb.enrollmentSecret);
+    assert.throws(()=>inventoryFor({...inventory(aa.id),neonAuthUrl:"https://ep-a.neonauth.us..aws.neon.tech/neondb/auth"}),expect(400));
+    assert.ok(sameTargets(inventoryFor(inventory(aa.id)),inventoryFor({...inventory(aa.id),neonAuthUrl:inventory(aa.id).neonAuthUrl+"/"})));
+    await enroll(aa,pa.enrollmentSecret,{...inventory(aa.id),neonAuthUrl:inventory(aa.id).neonAuthUrl+"/"});await enroll(bb,pb.enrollmentSecret);
     await assert.rejects(enroll(aa,pa.enrollmentSecret),expect(401));
     await call(aa,"confirm");await call(bb,"confirm");
     await assert.rejects(call(bb,"confirm",{},aa.secret),expect(401));
@@ -120,12 +122,14 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
       }
       if(String(_url).endsWith("/sign-out"))return Response.json({ok:true});
       const cookie=new Headers(init?.headers).get("cookie");
+      if(cookie?.endsWith("malformed.signed"))return Response.json({user:{},session:{}});
       const isWrong=cookie?.endsWith("wrong.signed"),isStale=cookie?.endsWith("stale.signed");
       const subject=isWrong?"wrong-subject":actor.subject;
       return Response.json({user:{id:subject,email:actor.email,emailVerified:true},session:{userId:subject,
         expiresAt:new Date(Date.now()+600000).toISOString(),createdAt:new Date(Date.now()-(isStale?400000:100)).toISOString()}});
     });
     await assert.rejects(auth.verify("wrong.signed",false),expect(401));
+    await assert.rejects(auth.verify("malformed.signed",false),expect(503));
     await assert.rejects(auth.verify("stale.signed",true),expect(403));
     control=controlService(registry,connector,auth,lookup);
     const internal=await listen(control);
@@ -168,6 +172,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     const rotated=await route(aa.id,"ROTATE");assert.ok("code" in rotated&&rotated.code&&rotated.code!==a.route.code);
     await assert.rejects(registry.route(aa.id,{action:"REVOKE",expectedRevision:beforeRotate.revision,expectedCode:beforeRotate.code,expectedState:beforeRotate.state},actor),expect(409));
     await assert.rejects(resolve(a.route.code),expect(404));
+    assert.equal((await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}})).state,"REVOKED");
     assert.equal((await registry.detail(bb.id)).actualPaused,true);
   }finally{
     if(resolver)await close(resolver);if(control)await close(control);

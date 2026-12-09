@@ -39,21 +39,24 @@ class RegistryHome extends StatefulWidget{
 class _RegistryHomeState extends State<RegistryHome>{
   final query=TextEditingController();
   List<Json> rows=[];
-  String filter='ALL';
+  String filter='ALL',appliedQuery='';
   int offset=0,total=0,tab=0,serial=0;
   bool busy=false;
   String? error;
   @override void initState(){super.initState();unawaited(load());}
   @override void dispose(){serial++;query.dispose();super.dispose();}
-  Future<void> load({int? page})async{
-    final id=++serial,start=page??offset;
+  Future<void> load({int? page,bool applyQuery=false})async{
+    if(applyQuery)appliedQuery=query.text.trim();
+    final id=++serial,start=page??offset,search=appliedQuery;
     setState((){busy=true;error=null;});
     try{
-      final r=await widget.session.call('list',{'query':query.text.trim(),'offset':start,'filter':filter});
+      final r=await widget.session.call('list',{'query':search,'offset':start,'filter':filter});
       final list=jsonRows(r['instances']);
       if(r['total'] is! int)throw const ControlFailure('invalid_response');
       if(!mounted||id!=serial)return;
-      setState((){rows=list;offset=start;total=r['total'] as int;});
+      final count=r['total'] as int;
+      if(start>0&&start>=count){await load(page:count==0?0:((count-1)~/50)*50);return;}
+      setState((){rows=list;offset=start;total=count;});
     }catch(e){
       if(mounted&&id==serial){
         setState(()=>error=failureMessage(e));widget.onInvalid();
@@ -91,8 +94,8 @@ class _RegistryHomeState extends State<RegistryHome>{
       Glass(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text('Nhà phân phối',style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold,color:purple)),
         Text('$total hồ sơ theo bộ lọc'),const SizedBox(height:12),
-        TextField(controller:query,textInputAction:TextInputAction.search,onSubmitted:(_)=>load(page:0),
-          decoration:InputDecoration(labelText:'Tên, ID, mã định tuyến hoặc phiên bản',suffixIcon:IconButton(onPressed:()=>load(page:0),icon:const Icon(Icons.search)))),
+        TextField(controller:query,textInputAction:TextInputAction.search,onSubmitted:(_)=>load(page:0,applyQuery:true),
+          decoration:InputDecoration(labelText:'Tên, ID, mã định tuyến hoặc phiên bản',suffixIcon:IconButton(onPressed:()=>load(page:0,applyQuery:true),icon:const Icon(Icons.search)))),
         const SizedBox(height:8),Wrap(spacing:6,children:[
           for(final item in const {'ALL':'Tất cả','ONLINE':'Online','OFFLINE':'Offline','UNPAIRED':'Chưa ghép','PAUSED':'Tạm dừng'}.entries)
             FilterChip(label:Text(item.value),selected:filter==item.key,onSelected:busy?null:(_){setState(()=>filter=item.key);unawaited(load(page:0));}),
@@ -106,7 +109,7 @@ class _RegistryHomeState extends State<RegistryHome>{
         title:Text(display(jsonMap(n['inventory'])['displayName']),style:const TextStyle(fontWeight:FontWeight.bold)),
         subtitle:Text('${display(n['id'])} • ${stateLabel(n['connection'])}\n${n['connection']=='ONLINE'?pauseLabel(n['actualPaused']):'Trạng thái thực tế chưa xác nhận'}'),
         trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(n))),
-      if(total>50)Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+      if(total>50||offset>0)Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
         TextButton(onPressed:busy||offset==0?null:()=>load(page:offset-50),child:const Text('Trang trước')),
         Text('Trang ${offset~/50+1}'),
         TextButton(onPressed:busy||offset+50>=total?null:()=>load(page:offset+50),child:const Text('Trang sau')),
@@ -146,7 +149,7 @@ class _CreatePageState extends State<CreatePage>{
       final r=await widget.session.call('create',{'instanceId':id,'inventory':inv,'verificationRef':ref,'logoKey':logo.isEmpty?null:logo,'contact':contact.isEmpty?null:contact});
       if(!mounted)return;
       if(r['id']!=id)throw const ControlFailure('invalid_response');
-      Navigator.pop(context,id);
+      if(ModalRoute.of(context)?.isCurrent==true)Navigator.pop(context,id);
     }catch(e){if(mounted){setState(()=>error=failureMessage(e));widget.onInvalid();}}
     finally{if(mounted)setState(()=>busy=false);}
   }
@@ -220,7 +223,10 @@ class _DetailPageState extends State<DetailPage>{
       if(mounted)await load();
     }catch(e){
       if(mounted){
-        setState((){error=failureMessage(e);uncertain=dispatched;});
+        if(e is ControlFailure&&e.code=='reauth_required'){
+          message(context,e.message);
+          setState((){error=null;uncertain=false;});
+        }else{setState((){error=failureMessage(e);uncertain=dispatched;});}
         widget.onInvalid();
       }
     }finally{if(mounted)setState(()=>busy=false);}

@@ -30,7 +30,7 @@ async function main(env:NodeJS.ProcessEnv){
     const s=resolverService(checkedOrigin(env.FBMN_CONTROL_ORIGIN),key);
     s.listen(port,"127.0.0.1");return;
   }
-  if(role!=="control"||!env.DATABASE_URL?.startsWith("file:"))throw Error("Local control database required");
+  if(role!=="control"||!env.DATABASE_URL?.startsWith("file:/")||env.DATABASE_URL.startsWith("file://"))throw Error("Absolute local control database path required");
   const db=createDb(env.DATABASE_URL);
   await db.instance.count();
   const admin=new AdminAuth(String(env.FBMN_CONTROL_NEON_AUTH_URL),checkedOrigin(env.FBMN_CONTROL_ORIGIN),JSON.parse(env.FBMN_CONTROL_SUPER_ADMINS_JSON??"null"));

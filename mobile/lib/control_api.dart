@@ -62,7 +62,8 @@ class HttpControlClient implements ControlClient {
   HttpControlClient({String origin = const String.fromEnvironment('FBMN_CONTROL_API_ORIGIN')})
       : _origin = safeHttps(origin, originOnly:true);
   final Uri? _origin;
-  final HttpClient _http = HttpClient()..connectionTimeout=const Duration(seconds:8);
+  final Set<HttpClient> _active = {};
+  bool _closed=false;
   static const _actions = {'sign-in','sign-out','list','detail','create','pair','attest-initial-owner','command','route'};
   @override
   Future<Json> post(String action, Json body, {String? token}) async {
@@ -73,14 +74,18 @@ class HttpControlClient implements ControlClient {
         !RegExp(r'^[A-Za-z0-9._~%+=/-]+$').hasMatch(token))) {
       throw const ControlFailure('unauthorized',401);
     }
+    if(_closed)throw const ControlFailure('unavailable');
+    // Each call owns its socket pool, so deadline/dispose cancels only its I/O.
+    final http=HttpClient()..connectionTimeout=const Duration(seconds:8);
+    _active.add(http);
     try {
-      return await _request(origin, action, body, token).timeout(const Duration(seconds:18));
+      return await _request(http,origin, action, body, token).timeout(const Duration(seconds:18));
     } on ControlFailure { rethrow; } catch (_) {
       throw const ControlFailure('unavailable');
-    }
+    }finally{_active.remove(http);http.close(force:true);}
   }
-  Future<Json> _request(Uri origin, String action, Json body, String? token) async {
-    final req = await _http.postUrl(origin.resolve('/admin/v1/$action'));
+  Future<Json> _request(HttpClient http,Uri origin, String action, Json body, String? token) async {
+    final req = await http.postUrl(origin.resolve('/admin/v1/$action'));
     req.followRedirects=false;
     req.headers.contentType=ContentType.json;
     req.headers.set(HttpHeaders.acceptHeader,'application/json');
@@ -104,7 +109,7 @@ class HttpControlClient implements ControlClient {
     return data;
   }
   @override
-  void close()=>_http.close(force:true);
+  void close(){_closed=true;for(final http in _active){http.close(force:true);}_active.clear();}
 }
 class ControlSession {
   ControlSession(this.api);
