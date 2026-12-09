@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: milktea-cus/FBMN-Order
-          ref: 63199fc783d1c78173877240915a00a9045e2d6a
+          ref: 00e83aa57b7d85b592e2e8432c8e050837c53202
           path: order
           persist-credentials: false
       - uses: actions/setup-node@v4
