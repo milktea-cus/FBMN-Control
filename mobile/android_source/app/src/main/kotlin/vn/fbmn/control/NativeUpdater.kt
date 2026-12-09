@@ -42,11 +42,27 @@ internal class NativeUpdater(
         val required: Boolean get() = installed < minimum
     }
 
+    // Only accessed on the Android main thread, including the final UI action.
+    private var installRequest: Long? = null
+
     fun bind() {
         channel.setMethodCallHandler { call, result ->
+            val requestId=call.argument<Number>("installRequest")?.toLong()
+            if(call.method=="cancelInstall") {
+                if(requestId!=null&&installRequest==requestId)installRequest=null
+                result.success(mapOf("status" to "canceled"))
+                return@setMethodCallHandler
+            }
             if (call.method !in setOf("check", "download", "install")) {
                 result.notImplemented()
                 return@setMethodCallHandler
+            }
+            if(call.method=="install") {
+                if(requestId==null||requestId<=0||installRequest!=null) {
+                    result.error("invalid_request","Yêu cầu cài đặt không hợp lệ.",null)
+                    return@setMethodCallHandler
+                }
+                installRequest=requestId
             }
             executor.execute {
                 try {
@@ -62,6 +78,12 @@ internal class NativeUpdater(
                             val apk = file(offer, ".apk")
                             verify(apk, offer)
                             activity.runOnUiThread {
+                                if(installRequest!=requestId||activity.isFinishing||activity.isDestroyed) {
+                                    if(installRequest==requestId)installRequest=null
+                                    if(!activity.isDestroyed)result.error("install_cancelled","Đã hủy cài đặt.",null)
+                                    return@runOnUiThread
+                                }
+                                installRequest=null
                                 if (!activity.isFinishing && !activity.isDestroyed) {
                                     try {
                                         // A separate explicit tap is required after returning from Settings.
@@ -90,6 +112,7 @@ internal class NativeUpdater(
                 } catch (e: Exception) {
                     val reason = (e as? UpdateFailure)?.reason ?: "network_or_io"
                     activity.runOnUiThread {
+                        if(call.method=="install"&&installRequest==requestId)installRequest=null
                         if (!activity.isDestroyed) result.error(reason, "Không thể cập nhật.", null)
                     }
                 }
@@ -97,7 +120,10 @@ internal class NativeUpdater(
         }
     }
 
-    fun unbind() = channel.setMethodCallHandler(null)
+    fun unbind() {
+        installRequest=null
+        channel.setMethodCallHandler(null)
+    }
 
     private fun reply(result: MethodChannel.Result, value: Map<String, Any>) {
         activity.runOnUiThread {

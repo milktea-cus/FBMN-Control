@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {randomUUID} from "node:crypto";
 import {once} from "node:events";
-import type {Server} from "node:http";
+import {request,type Server} from "node:http";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -12,6 +12,7 @@ import {Registry} from "../src/registry";
 import {Connector} from "../src/connector";
 import {AdminAuth} from "../src/admin-auth";
 import {controlService,resolverService} from "../src/service";
+import {server} from "../src/http";
 import {Fault,newSecret,inventoryFor,sameTargets} from "../src/validation";
 
 const actor={subject:"platform-admin",email:"platform@example.com"};
@@ -178,4 +179,25 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     if(resolver)await close(resolver);if(control)await close(control);
     await db.$disconnect();rmSync(dir,{recursive:true,force:true});
   }
+});
+
+test("HTTP and Resolver reject oversize and malformed upstream data safely",async()=>{
+  const http=server(async()=>({ok:true}));
+  const resolver=resolverService("https://control.example.com",newSecret(),async()=>Response.json({route:{}}));
+  try{
+    const addr=await listen(http),publicOrigin=await listen(resolver);
+    const send=(size:number)=>new Promise<number>((resolve,reject)=>{
+      const req=request(addr+"/body",{method:"POST",headers:{"content-type":"application/json","transfer-encoding":"chunked"}},res=>{
+        res.resume();res.once("end",()=>resolve(res.statusCode??0));res.once("error",reject);
+      });
+      req.once("error",reject);
+      const body=JSON.stringify("x".repeat(size-2));
+      req.write(body.slice(0,32000));req.write(body.slice(32000));req.end();
+    });
+    assert.equal(await send(65536),200);
+    assert.equal(await send(65537),413);
+    const response=await fetch(publicOrigin+"/api/v1/resolve",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({code:"ABC123",protocolVersion:1})});
+    assert.equal(response.status,503);
+    assert.deepEqual(await response.json(),{error:"resolver_unavailable"});
+  }finally{await close(resolver);await close(http);}
 });
