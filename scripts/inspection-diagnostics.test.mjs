@@ -15,7 +15,7 @@ test('authentication denial identifies the stage and HTTP status, never its body
     new Response('PRIVATE-CANARY',{status:403}))),{code:'provider_auth_failed',phase:'prisma_exchange',httpStatus:403});
 });
 test('workspace and credential format checks are distinguishable without printing data',async()=>{
-  for(const [data,phase] of [[{workspaceId:'PRIVATE-CANARY',value:'x'.repeat(40)},'prisma_workspace'],
+  for(const [data,phase] of [[{workspaceId:'w'.repeat(24),value:'x'.repeat(40)},'prisma_workspace'],
     [{workspaceId:workspace,value:'PRIVATE-CANARY\n'},'prisma_credential']]) {
     let calls=0;
     const result=await captured(()=>credential(env,async()=>Response.json(++calls===1?{value:'jwt.fixture.signature'}:{data})));
@@ -38,4 +38,13 @@ test('CLI failure diagnostics suppress stdout, stderr, paths and unexpected exce
   assert.deepEqual(diagnostic(new Error('PRIVATE-CANARY')), {code:'internal_error',phase:'inspection'});
   assert.deepEqual(diagnostic({code:'PRIVATE-CANARY',phase:'PRIVATE-CANARY',httpStatus:401}),
     {code:'internal_error',phase:'inspection'});
+});
+
+test('missing and malformed exchanged workspace identities fail without emitting the response',async()=>{
+  for(const [value,code] of [[undefined,'workspace_id_missing'],['PRIVATE-CANARY','workspace_id_invalid'],[{},'workspace_id_invalid']]){
+    let calls=0;
+    const result=await captured(()=>credential(env,async()=>Response.json(++calls===1?{value:'jwt.fixture.signature'}:{data:{workspaceId:value,value:'PRIVATE-CANARY'}})));
+    assert.deepEqual(result,{code,phase:'prisma_workspace'});
+    assert.ok(!JSON.stringify(result).includes('PRIVATE-CANARY'));
+  }
 });

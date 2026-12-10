@@ -48,6 +48,30 @@ test('OIDC exchange is pinned and a different workspace fails without exposing i
   assert.equal(calls[1].url,'https://api.prisma.io/v1/auth/github-actions/token');
   assert.equal(calls[1].init.redirect,'error');
   let n=0;
-  await assert.rejects(credential(env,async()=>Response.json(++n===1?{value:'jwt.fixture.signature'}:{data:{workspaceId:'wrong',value:'private-value'}})),/workspace_or_credential_mismatch/);
+  await assert.rejects(credential(env,async()=>Response.json(++n===1?{value:'jwt.fixture.signature'}:{data:{workspaceId:'w'.repeat(24),value:'private-value'}})),/workspace_or_credential_mismatch/);
   await assert.rejects(credential({...env,ACTIONS_ID_TOKEN_REQUEST_URL:'https://evil.example.com/token'},request),/oidc_unavailable/);
+});
+
+test('Prisma 8 management workspace prefix is equivalent only for the pinned identity',async()=>{
+  const exchange=workspaceId=>{let n=0;return async()=>Response.json(++n===1?{value:'jwt.fixture.signature'}:{data:{workspaceId,value:'x'.repeat(40)}});};
+  assert.equal(await credential(env,exchange('wksp_'+workspace)),'x'.repeat(40));
+  await assert.rejects(credential(env,exchange('wksp_'+'w'.repeat(24))),/workspace_or_credential_mismatch/);
+  for(const value of ['wksp_wksp_'+workspace,workspace.toUpperCase(),workspace+' '])
+    await assert.rejects(credential(env,exchange(value)),/workspace_id_invalid/);
+  await assert.rejects(credential(env,exchange(undefined)),/workspace_id_missing/);
+});
+test('pinned CLI v8 project-list item and service liveUrl shapes are supported',()=>{
+  const id='proj_efbzvt9xba8c7om7od49smet';
+  const items=[{noun:'project',label:'fbmn-order',id:'proj_'+'o'.repeat(24),status:null},
+    {noun:'project',label:'fbmn-control',id,status:null}];
+  assert.deepEqual(targets({ok:true,data:{items}}),[{name:'fbmn-order',id:items[0].id},{name:'fbmn-control',id}]);
+  assert.equal(commands(id).services[3],id);
+  assert.throws(()=>targets({ok:true,data:{items:[items[0],{...items[1],id:'proj_'+'x'.repeat(24)}]}}),/control_project_mismatch/);
+  assert.throws(()=>targets({ok:true,data:{items:[...items,items[1]]}}));
+  assert.throws(()=>targets({ok:true,data:{items:[items[0],{...items[1],name:'other'}]}}));
+  const services=publicRows({ok:true,data:{services:[{id:'svc_1',name:'api',liveUrl:'https://control.example.com'},
+    {id:'svc_2',liveUrl:'https://control.example.com/?token=PRIVATE-CANARY'}]}},'services');
+  assert.equal(services[0].origin,'https://control.example.com');
+  assert.equal(services[1].origin,undefined);
+  assert.ok(!JSON.stringify(services).includes('PRIVATE-CANARY'));
 });
