@@ -1,0 +1,21 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {stopOwnedVersion} from './first-schema-cleanup.mjs';
+const ok=value=>({isOk:()=>true,isErr:()=>false,value});
+const err={isOk:()=>false,isErr:()=>true};
+const app='cps_control',id='cpv_fixture';
+function fixture({firstError=false,foreign=false,promoted=false}={}){
+ let reads=0,stops=0;
+ const sdk={
+  async showApp(){return ok({id:app,latestDeploymentId:promoted?id:null});},
+  async showDeployment(){if(firstError&&reads++===0)return err;return ok({id,serviceId:foreign?'cps_other':app,status:stops?'stopped':'running'});},
+  async stopDeployment(args){assert.equal(args.deploymentId,id);stops++;return ok({});}
+ };
+ return {sdk,stops:()=>stops};
+}
+test('cleanup retries transient metadata failure and stops only the owned unpromoted version',async()=>{
+ const f=fixture({firstError:true});await stopOwnedVersion(f.sdk,id,app,{pause:async()=>{}});assert.equal(f.stops(),1);
+ for(const options of [{foreign:true},{promoted:true}]){
+  const f=fixture(options);await assert.rejects(()=>stopOwnedVersion(f.sdk,id,app,{pause:async()=>{}}),/version_stop_refused/);assert.equal(f.stops(),0);
+ }
+});

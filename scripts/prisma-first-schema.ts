@@ -9,6 +9,7 @@ import {spawnSync} from 'node:child_process';
 import {context,credential,cliResult,workspace,platformCliPath,rows} from './prisma-inventory.mjs';
 import {prepare,pinFor,verifyMainCi} from './prisma-service-prepare.mjs';
 import {validatePlan} from './first-schema-core.mjs';
+import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 const need=(condition:unknown,code:string)=>{if(!condition)throw Error(code);};
 const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 const origin=(value:unknown)=>{
@@ -25,6 +26,9 @@ async function main(env:NodeJS.ProcessEnv){
  await verifyMainCi(env,name);
  const plan=validatePlan(JSON.parse(readFileSync(join(env.RUNNER_TEMP!,'fbmn-first-schema-plan.json'),'utf8')));
  need(plan.instance===name&&plan.sourceSha===env.GITHUB_SHA,'artifact_source_mismatch');
+ const proof=JSON.parse(readFileSync(join(env.RUNNER_TEMP!,'fbmn-first-schema-policy.json'),'utf8'));
+ need(proof?.instance===name&&proof.sourceSha===env.GITHUB_SHA&&proof.operation==='first-schema'&&
+   proof.serviceId===pin.serviceId&&proof.productionAuthorized===false,'protected_policy_missing');
  const token=await credential(env,fetch,'bootstrap-db');
  const temp=mkdtempSync(join(tmpdir(),'fbmn-schema-cli-'));
  try{
@@ -56,11 +60,11 @@ async function main(env:NodeJS.ProcessEnv){
   need(v.appId===pin.serviceId&&v.projectId===verified.projectId&&v.appName===name&&v.region==='ap-southeast-1'&&v.promoted===false&&v.appEndpointDomain===null&&safeId(v.deploymentId),'deployment_identity_mismatch');
   const id=v.deploymentId;
   console.log('FBMN first-schema version '+id);
-  const detail=await sdk.showDeployment({deploymentId:id});
-  if(detail.isErr())throw Error('version_detail_failed');
-  need(detail.value.id===id&&detail.value.serviceId===pin.serviceId,'version_ownership_mismatch');
   let receipt:unknown;
   try{
+   const detail=await sdk.showDeployment({deploymentId:id});
+   if(detail.isErr())throw Error('version_detail_failed');
+   need(detail.value.id===id&&detail.value.serviceId===pin.serviceId,'version_ownership_mismatch');
    const endpoint=origin(v.deploymentEndpointDomain);
    need(origin(detail.value.previewDomain)===endpoint,'version_origin_mismatch');
    for(let attempt=0;attempt<30;attempt++){
@@ -78,23 +82,13 @@ async function main(env:NodeJS.ProcessEnv){
    need(receipt,'schema_receipt_missing');
    console.log('FBMN first-schema receipt '+JSON.stringify(receipt));
   }finally{
-   // Stop only the exact, owned, unpromoted version created by this run.
-   const app=await sdk.showApp({appId:pin.serviceId});
-   if(app.isErr()||app.value.latestDeploymentId!=null)throw Error('version_stop_refused');
-   const stopped=await sdk.stopDeployment({deploymentId:id});
-   if(stopped.isErr())throw Error('version_stop_failed');
-   let settled=false;
-   for(let attempt=0;attempt<30;attempt++){
-    const state=await sdk.showDeployment({deploymentId:id});
-    if(state.isOk()&&state.value.id===id&&state.value.serviceId===pin.serviceId&&state.value.status==='stopped'){settled=true;break;}
-    await sleep(2000);
-   }
-   need(settled,'version_stop_unverified');
+   await stopOwnedVersion(sdk,id,pin.serviceId);
+   console.log('FBMN first-schema version stopped '+id+'; schema receipt '+(receipt?'verified':'unknown'));
   }
   const final=await sdk.showApp({appId:pin.serviceId});
   need(final.isOk()&&final.value.latestDeploymentId==null,'unexpected_live_version');
   console.log(JSON.stringify({repository:env.GITHUB_REPOSITORY,projectId:verified.projectId,branchId:verified.branchId,serviceId:pin.serviceId,deploymentId:id,receipt,versionStopped:true,productionAuthorized:false,applicationDeployed:false}));
  }finally{rmSync(temp,{recursive:true,force:true});}
 }
-const codes=new Set(['artifact_source_mismatch','runtime_variables_missing','service_detail_failed','service_detail_mismatch','version_list_failed','existing_version_requires_inspection','deployment_result_unknown','deployment_identity_mismatch','version_detail_failed','version_ownership_mismatch','version_origin_mismatch','deployment_origin_invalid','schema_receipt_missing','version_stop_refused','version_stop_failed','version_stop_unverified','unexpected_live_version','untrusted_context','main_ci_not_green','main_advanced']);
+const codes=new Set(['protected_policy_missing','artifact_source_mismatch','runtime_variables_missing','service_detail_failed','service_detail_mismatch','version_list_failed','existing_version_requires_inspection','deployment_result_unknown','deployment_identity_mismatch','version_detail_failed','version_ownership_mismatch','version_origin_mismatch','deployment_origin_invalid','schema_receipt_missing','version_stop_refused','version_stop_failed','version_stop_unverified','unexpected_live_version','untrusted_context','main_ci_not_green','main_advanced']);
 main(process.env).catch((error:unknown)=>{const message=error instanceof Error?error.message:'';console.error('FBMN first-schema stopped: '+(codes.has(message)?message:'provider_or_contract_failed'));process.exitCode=1;});

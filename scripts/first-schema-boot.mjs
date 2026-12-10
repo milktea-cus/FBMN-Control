@@ -6,6 +6,10 @@ import plan from './plan.mjs';
 async function main(){
  const config=runtimeConfig(process.env,plan);
  let receipt=null;
+ // Bounded maintenance process even when the controlling workflow dies.
+ // The provider may restart it, so this is not a stop-state receipt.
+ const lifetime=setTimeout(()=>process.exit(1),240000);
+ lifetime.unref();
  const server=Bun.serve({hostname:'0.0.0.0',port:8080,fetch:req=>healthResponse(req.method,new URL(req.url).pathname,receipt)});
  const db=createClient(config);
  try{
