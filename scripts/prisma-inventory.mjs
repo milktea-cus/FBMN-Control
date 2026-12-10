@@ -1,4 +1,4 @@
-import {appendFileSync, mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {appendFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
@@ -8,11 +8,18 @@ export const workspace = 'www1zvqhcflbnjgrtfvr7yrz';
 const controlId = 'efbzvt9xba8c7om7od49smet';
 const fail = code => { throw new Error(code); };
 const scalar = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_. -]{0,127}$/.test(value) ? value : undefined;
-export function context(env) {
+export function context(env, event) {
   if (env.GITHUB_REPOSITORY !== 'milktea-cus/FBMN-Control' || env.GITHUB_REPOSITORY_ID !== '1489891113' ||
       env.GITHUB_REPOSITORY_OWNER_ID !== '301684921' || env.GITHUB_ACTOR_ID !== '301684921' ||
-      env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_REF !== 'refs/heads/main' ||
+      !['workflow_dispatch','issue_comment'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_REF !== 'refs/heads/main' ||
       env.GITHUB_HEAD_REF || !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '') || env.PRISMA_SERVICE_TOKEN) fail('untrusted_context');
+  if (env.GITHUB_EVENT_NAME === 'issue_comment') {
+    const e = event ?? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+    if (e.action !== 'created' || e.comment?.body !== '/inspect fbmn providers ' + env.GITHUB_SHA ||
+        e.repository?.id !== 1489891113 || e.repository?.full_name !== env.GITHUB_REPOSITORY ||
+        e.repository?.default_branch !== 'main' ||
+        [e.sender,e.comment?.user].some(u => u?.id !== 301684921 || u?.type !== 'User')) fail('untrusted_context');
+  }
 }
 export function rows(raw, kind) {
   if (raw?.ok !== true) fail('provider_read_failed');
@@ -95,7 +102,6 @@ export function commands(id) {
 }
 export async function main(env) {
   const token = await credential(env);
-  // RAM/child environment only: never persist a CLI login or output credentials.
   const dir = mkdtempSync(join(tmpdir(), 'fbmn-prisma-read-'));
   try {
     mkdirSync(join(dir, 'home'));

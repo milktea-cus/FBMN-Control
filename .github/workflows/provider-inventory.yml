@@ -1,6 +1,8 @@
 name: FBMN provider inventory (read only)
 on:
   workflow_dispatch:
+  issue_comment:
+    types: [created]
 permissions:
   contents: read
   id-token: write
@@ -9,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inspect:
-    if: github.ref == 'refs/heads/main' && github.repository_id == '1489891113' && github.repository_owner_id == '301684921' && github.actor_id == '301684921'
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1489891113' && github.repository_owner_id == '301684921' && github.actor_id == '301684921' && (github.event_name == 'workflow_dispatch' || github.event.comment.body == format('/inspect fbmn providers {0}', github.sha))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
