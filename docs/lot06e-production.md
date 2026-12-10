@@ -1,0 +1,27 @@
+# LOT 06E: independent production preparation
+
+Source of truth: milktea-cus/FBMN-Order issue #2. LOT06D main evidence: Order 73d3ba5421c5059d2d53bc8ee269aa32fe2da7d8; Control 607bc8ae784616eddc245deba998bf9e62ed1a9f. This first LOT06E slice provisions independent authentication and adds read-only provider inspection. It does not unlock or deploy production.
+
+## Live authentication record (10 December 2026)
+
+A new Neon project `FBMN-Control-Auth` was created in `aws-ap-southeast-1`, project `dawn-boat-73235888`, production branch `br-wild-snow-biovvsyf`, database `neondb`. The database had no application tables before Better Auth provisioning. Its provider endpoint is `https://ep-mute-wave-bi3kijy9.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth`.
+
+Email/password is enabled with signup disabled, email verification required by OTP, no automatic sign-in after verification, verification on sign-in, and sessions revoked on password reset. Localhost is disabled. The default shared Google OAuth provider was removed; Control does not use development OAuth credentials. Application name is FBMN Control. No Super Admin identity, password, or application role has been invented or seeded. Trusted origins remain empty until the actual Control origin is verified. Shared Neon email delivery is still configured; no mail send or device login is claimed.
+
+This Neon database is for authentication only. Registry stays in its independent Turso database. Neither NPP business data nor credentials are copied into Neon or Control metadata.
+
+## Inspect before wiring deployment
+
+Run `FBMN provider inventory (read only)` from main after PR CI/review/merge/main CI. It exchanges the canonical repository's GitHub OIDC token with Prisma's documented endpoint, checks workspace `www1zvqhcflbnjgrtfvr7yrz`, then uses an isolated pinned Prisma 8 platform CLI for list-only commands. The application remains on its locked Prisma 6 ORM. Only projects named exactly `fbmn-order` and `fbmn-control` are inspected; Control's existing project ID must be `efbzvt9xba8c7om7od49smet`. It reports public project/branch/service identity and variable names by production/preview role, never variable values. Reading preview variable names does not create or deploy a preview.
+
+The OIDC exchange contract follows prisma/cloud-deploy-action `6abc07c0c99cd6b10c36178a683653b17a6269c9`, credentials.mjs. Official CLI references: https://www.prisma.io/docs/compute/getting-started and https://www.prisma.io/docs/guides/compute/deploy-existing-app . No long-lived Prisma token is requested. Authentication refusal, unknown output shape or incomplete queries fail visibly rather than masquerading as a successful deployment. The CLI's raw stdout/stderr and provider error bodies are not logged.
+
+The existing `prisma-deploy` workflow and `src/index.ts` remain locked/unmodified by this slice. They must not be dispatched as a substitute for inventory. There is no new database migration, cloud preview, service activation, APK upload or Firebase sender in this inspection.
+
+## Remaining LOT06E work
+
+Use live inventory to establish the exact Control, Resolver and Relay origins/service identities and role-specific credential injection. Resolver must not receive a DB token or Firebase credential. Relay must have a separate DB/token/wrapping key and Customer-only Firebase credential; Control API must not receive either. Keep canonical DATABASE_URL and the user's existing Turso token names; do not ask for duplicate DB URLs.
+
+Inspect and back up the exact Turso targets before any risky data change; rehearse the reviewed schemas and recovery without touching production data. Verify provider secret scope, readiness receipts and startup contract before lifting the existing production lock. Connect shared Customer Firebase only to Relay; Admin Firebase only to that NPP's backend. Do not reuse Tan Do resources.
+
+Control's Android signer, private release bucket binding, release Worker/updater, Super Admin verified identity, actual provider email/device login, FCM delivery, offline switch/restart and initial NPP pairing still require acceptance. A green inspection is not any of those acceptance results. Record completed operations and precise blockers in issue #2.
