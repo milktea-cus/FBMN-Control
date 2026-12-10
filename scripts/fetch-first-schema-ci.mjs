@@ -14,7 +14,9 @@ import {validatePlan} from './first-schema-core.mjs';
 const require=(ok,code)=>{if(!ok)throw Error(code);};
 const hashFile=async path=>{const h=createHash('sha256');for await(const chunk of createReadStream(path))h.update(chunk);return h.digest('hex');};
 async function main(env){
- const name=context(env,undefined,'bootstrap-db');
+ const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
+ const operation=event.comment?.body?.startsWith('/turso reconcile ')?'reconcile-db':'bootstrap-db';
+ const name=context(env,event,operation);
  const runs=await verifyMainCi(env,name);
  const run=runs[0];
  require(Number.isSafeInteger(run.id)&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>=1&&
@@ -38,9 +40,10 @@ async function main(env){
  const location=redirect.headers.get('location');
  require(redirect.status===302&&location,'ci_artifact_redirect_invalid');
  const target=new URL(location);
- require(target.protocol==='https:'&&!target.username&&!target.password&&!target.port&&
-  (target.hostname.endsWith('.blob.core.windows.net')||target.hostname.endsWith('.actions.githubusercontent.com')||
-   target.hostname.endsWith('.githubusercontent.com')),'ci_artifact_storage_invalid');
+ // The signed redirect comes from the authenticated GitHub API. Accept its
+ // HTTPS storage origin without guessing a cloud storage hostname; no GitHub
+ // token is forwarded and the actual ZIP is checked against the API digest.
+ require(target.protocol==='https:'&&!target.username&&!target.password&&!target.port,'ci_artifact_storage_invalid');
  const body=await fetch(target,{redirect:'error',signal:AbortSignal.timeout(180000)});
  require(body.ok&&body.body,'ci_artifact_download_failed');
  const zip=join(env.RUNNER_TEMP,'fbmn-first-schema-ci.zip');

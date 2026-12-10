@@ -19,3 +19,8 @@ test('cleanup retries transient metadata failure and stops only the owned unprom
   const f=fixture(options);await assert.rejects(()=>stopOwnedVersion(f.sdk,id,app,{pause:async()=>{}}),/version_stop_refused/);assert.equal(f.stops(),0);
  }
 });
+
+test('cleanup refuses to guess when the provider cannot confirm ownership',async()=>{
+ const sdk={async showApp(){return ok({id:app,latestDeploymentId:null});},async showDeployment(){return err;},async stopDeployment(){assert.fail('must not stop unknown version');}};
+ await assert.rejects(()=>stopOwnedVersion(sdk,id,app,{attempts:2,pause:async()=>{}}),/version_stop_unverified/);
+});

@@ -89,7 +89,10 @@ def verify(env, event, root, get=github):
             and isinstance(issue.get("number"), int) and issue["number"] > 0
             and (spec["instance"] != "fbmn-order" or
                  (issue["number"] == 2 and issue.get("state") == "open" and "pull_request" not in issue))
-            and comment.get("body") == "/turso bootstrap " + sha, "untrusted_context")
+            , "untrusted_context")
+    body = comment.get("body")
+    reconcile = re.fullmatch(r"/turso reconcile " + sha + r" ([A-Za-z0-9][A-Za-z0-9_-]{0,99})", body or "")
+    require(body == "/turso bootstrap " + sha or reconcile is not None, "untrusted_context")
     actor = env.get("GITHUB_ACTOR", "")
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]{0,38}", actor)
             and all(u.get("id") == OWNER and u.get("type") == "User" and u.get("login") == actor
@@ -139,7 +142,8 @@ def verify(env, event, root, get=github):
         require(permission.get("permission") == "admin" and permission.get("user", {}).get("id") == OWNER,
                 "release_actor_mismatch")
         require(get(prefix + "/branches/main").get("commit", {}).get("sha") == sha, "main_advanced")
-    return {"instance": spec["instance"], "sourceSha": sha, "operation": "first-schema",
+    return {"instance": spec["instance"], "sourceSha": sha, "operation": "reconcile" if reconcile else "first-schema",
+            "versionId": reconcile[1] if reconcile else None,
             "serviceId": spec["service"], "productionAuthorized": False}
 
 def main():
