@@ -19,8 +19,9 @@ export function onboardingFiles(id:string,raw:unknown,controlOrigin:string){
   const profile={schemaVersion:1,instanceId:id,controlOrigin,inventory:m};
   return {schemaVersion:1,instanceId:id,productionEnabled:false,
     files:{"config/instance.json":manifest,"backend/instance.public.json":profile},
-    secretInputs:["TURSO_AUTH_TOKEN","FBMN_CONTROL_WRAP_KEY","FBMN_CONTROL_ENROLLMENT_SECRET"],
-    note:"Existing auth/email/push/signing secrets are configured separately. Enrollment expires and is removed after pairing; never commit secrets. Production remains locked."};
+    secretInputs:["TURSO_AUTH_TOKEN","FBMN_CONTROL_WRAP_KEY","FBMN_CONTROL_ENROLLMENT_SECRET","FBMN_CUSTOMER_RELAY_TOKEN"],
+    protectedPublicInputs:["FBMN_CONTROL_ORIGIN","FBMN_CUSTOMER_RELAY_ORIGIN"],
+    note:"Existing auth/email/push/signing secrets are configured separately. Enrollment expires and is removed after pairing. Relay token is scoped to this NPP; trusted origins come from independently verified deployment policy. Never commit secrets. Production remains locked."};
 }
 
 export function providerLinks(raw:unknown){
