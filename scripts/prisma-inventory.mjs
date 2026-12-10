@@ -6,7 +6,29 @@ import {pathToFileURL} from 'node:url';
 
 export const workspace = 'www1zvqhcflbnjgrtfvr7yrz';
 const controlId = 'efbzvt9xba8c7om7od49smet';
-const fail = code => { throw new Error(code); };
+const codes = new Set(['untrusted_context','provider_read_failed','invalid_inventory_shape',
+  'project_missing_or_ambiguous','control_project_mismatch','invalid_inventory_row','invalid_variable_name',
+  'provider_auth_failed','provider_auth_invalid','provider_network_failed','oidc_unavailable','oidc_invalid',
+  'workspace_or_credential_mismatch','invalid_project','cli_read_failed','cli_json_invalid','inspection_incomplete']);
+const phases = new Set(['inspection','github_oidc','prisma_exchange','prisma_workspace','prisma_credential',
+  'projects','branches','services','productionVariables','previewVariables']);
+class InspectionError extends Error {
+  constructor(code, phase, status) {
+    super(codes.has(code) ? code : 'internal_error');
+    this.code = codes.has(code) ? code : 'internal_error';
+    this.phase = phases.has(phase) ? phase : 'inspection';
+    if (Number.isInteger(status) && status >= 100 && status <= 599) this.httpStatus = status;
+  }
+}
+const fail = (code, phase = 'inspection', status) => { throw new InspectionError(code, phase, status); };
+export function diagnostic(error) {
+  if (!(error instanceof InspectionError)) return {code:'internal_error', phase:'inspection'};
+  return {code:error.code, phase:error.phase, ...(error.httpStatus ? {httpStatus:error.httpStatus} : {})};
+}
+export function cliResult(result, phase) {
+  if (result.status !== 0) fail('cli_read_failed', phase);
+  try { return JSON.parse(result.stdout); } catch { fail('cli_json_invalid', phase); }
+}
 const scalar = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_. -]{0,127}$/.test(value) ? value : undefined;
 export function context(env, event) {
   if (env.GITHUB_REPOSITORY !== 'milktea-cus/FBMN-Control' || env.GITHUB_REPOSITORY_ID !== '1489891113' ||
@@ -68,12 +90,32 @@ export function publicRows(raw, kind) {
     return result;
   });
 }
-async function json(url, init, request) {
-  const response = await request(url, {...init, redirect:'error', signal:AbortSignal.timeout(15000)});
-  if (!response.ok) fail('provider_auth_failed');
-  const text = await response.text();
-  if (text.length > 65536) fail('provider_auth_invalid');
-  try { return JSON.parse(text); } catch { fail('provider_auth_invalid'); }
+async function json(url, init, request, phase) {
+  let response;
+  try { response = await request(url, {...init, redirect:'error', signal:AbortSignal.timeout(15000)}); }
+  catch { fail('provider_network_failed', phase); }
+  if (!response.ok) {
+    await response.body?.cancel().catch(()=>{});
+    fail('provider_auth_failed', phase, response.status);
+  }
+  // Bound the read itself, not only the final allocated string. Never print
+  // an authentication body, redirect destination or network exception.
+  const reader = response.body?.getReader();
+  if (!reader) fail('provider_auth_invalid', phase);
+  const chunks = []; let size = 0;
+  try {
+    while (true) {
+      const item = await reader.read(); if (item.done) break;
+      size += item.value.byteLength;
+      if (size > 65536) fail('provider_auth_invalid', phase);
+      chunks.push(item.value);
+    }
+  } catch (error) {
+    if (error instanceof InspectionError) throw error;
+    fail('provider_network_failed', phase);
+  } finally { await reader.cancel().catch(()=>{}); reader.releaseLock(); }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { fail('provider_auth_invalid', phase); }
 }
 export async function credential(env, request = fetch) {
   context(env);
@@ -82,13 +124,14 @@ export async function credential(env, request = fetch) {
   if (url.protocol !== 'https:' || !url.hostname.endsWith('.actions.githubusercontent.com') ||
       url.username || url.password || url.port || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) fail('oidc_unavailable');
   url.searchParams.set('audience', 'prisma-cloud');
-  const oidc = await json(url.toString(), {headers:{Authorization:'Bearer ' + env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}}, request);
-  if (typeof oidc.value !== 'string' || !/^[A-Za-z0-9._-]+$/.test(oidc.value)) fail('oidc_invalid');
+  const oidc = await json(url.toString(), {headers:{Authorization:'Bearer ' + env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}}, request, 'github_oidc');
+  if (typeof oidc?.value !== 'string' || !/^[A-Za-z0-9._-]+$/.test(oidc.value)) fail('oidc_invalid','github_oidc');
   const result = await json('https://api.prisma.io/v1/auth/github-actions/token', {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token:oidc.value})
-  }, request);
-  if (result?.data?.workspaceId !== workspace || typeof result?.data?.value !== 'string' ||
-      !/^[A-Za-z0-9._~-]{20,8192}$/.test(result.data.value)) fail('workspace_or_credential_mismatch');
+  }, request, 'prisma_exchange');
+  if (result?.data?.workspaceId !== workspace) fail('workspace_or_credential_mismatch','prisma_workspace');
+  if (typeof result?.data?.value !== 'string' || !/^[A-Za-z0-9._~-]{20,8192}$/.test(result.data.value))
+    fail('workspace_or_credential_mismatch','prisma_credential');
   return result.data.value;
 }
 export function commands(id) {
@@ -108,20 +151,19 @@ export async function main(env) {
     const cli = resolve(env.RUNNER_TEMP, 'fbmn-prisma-cli/node_modules/prisma/build/index.js');
     const childEnv = {PATH:env.PATH, HOME:join(dir,'home'), TMPDIR:dir, CI:'true', NO_COLOR:'1',
       PRISMA_SERVICE_TOKEN:token, PRISMA_WORKSPACE_ID:workspace};
-    function read(args) {
+    function read(args, phase) {
       const r = spawnSync('bun', [cli, ...args], {cwd:dir, env:childEnv, encoding:'utf8', timeout:90000, maxBuffer:4*1024*1024});
-      if (r.status !== 0) fail('cli_read_failed');
-      try { return JSON.parse(r.stdout); } catch { fail('cli_json_invalid'); }
+      return cliResult(r, phase);
     }
-    const projects = targets(read(['project','list','--json']));
+    const projects = targets(read(['project','list','--json'], 'projects'));
     const report = {schemaVersion:1, workspaceId:workspace, sourceSha:env.GITHUB_SHA,
       productionAuthorized:false, projects:[]};
     let incomplete = false;
     for (const project of projects) {
       const item = {...project, queries:{}};
       for (const [name, args] of Object.entries(commands(project.id))) {
-        try { item.queries[name] = {ok:true, items:publicRows(read(args), name.endsWith('Variables')?'variables':name)}; }
-        catch { item.queries[name] = {ok:false, code:'inspection_incomplete'}; incomplete = true; }
+        try { item.queries[name] = {ok:true, items:publicRows(read(args, name), name.endsWith('Variables')?'variables':name)}; }
+        catch (error) { item.queries[name] = {ok:false, ...diagnostic(error)}; incomplete = true; }
       }
       report.projects.push(item);
     }
@@ -133,5 +175,8 @@ export async function main(env) {
   } finally { rmSync(dir, {recursive:true, force:true}); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  main(process.env).catch(() => { console.error('FBMN Prisma inspection incomplete; no credential or raw provider error was logged.'); process.exitCode=1; });
+  main(process.env).catch(error => {
+    console.error('FBMN Prisma inspection incomplete: ' + JSON.stringify(diagnostic(error)));
+    process.exitCode=1;
+  });
 }
