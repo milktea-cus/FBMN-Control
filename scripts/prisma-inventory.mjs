@@ -3,9 +3,9 @@ import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {selectProjects,ProjectSelectionError,validProjectId} from './prisma-project-selection.mjs';
 
 export const workspace = 'www1zvqhcflbnjgrtfvr7yrz';
-const controlId = 'efbzvt9xba8c7om7od49smet';
 const codes = new Set(['untrusted_context','provider_read_failed','invalid_inventory_shape',
   'project_missing_or_ambiguous','control_project_mismatch','invalid_inventory_row','invalid_variable_name',
   'provider_auth_failed','provider_auth_invalid','provider_network_failed','oidc_unavailable','oidc_invalid',
@@ -22,6 +22,8 @@ class InspectionError extends Error {
 }
 const fail = (code, phase = 'inspection', status) => { throw new InspectionError(code, phase, status); };
 export function diagnostic(error) {
+  if (error instanceof ProjectSelectionError) return {code:error.code,phase:error.phase,
+    ...(error.target ? {target:error.target} : {}),selection:error.selection};
   if (!(error instanceof InspectionError)) return {code:'internal_error', phase:'inspection'};
   return {code:error.code, phase:error.phase, ...(error.httpStatus ? {httpStatus:error.httpStatus} : {})};
 }
@@ -80,20 +82,8 @@ function workspaceIdentity(value) {
     fail('workspace_id_invalid','prisma_workspace');
   return value.replace(/^wksp_/, '');
 }
-const projectIdentity = value => typeof value === 'string' && /^(?:proj_)?[a-z0-9]{16,40}$/.test(value);
 export function targets(raw) {
-  const all = rows(raw, 'projects');
-  const selectedProjects = ['fbmn-order', 'fbmn-control'].map(name => {
-    // serializeList converts the presenter's label to the wire name.
-    const selected = all.filter(p => p?.name === name);
-    if (selected.length !== 1 || !projectIdentity(selected[0].id)) fail('project_missing_or_ambiguous');
-    const id = selected[0].id;
-    if (name === 'fbmn-control' && id.replace(/^proj_/, '') !== controlId) fail('control_project_mismatch');
-    return {name, id};
-  });
-  if (selectedProjects[0].id.replace(/^proj_/, '') === selectedProjects[1].id.replace(/^proj_/, ''))
-    fail('project_missing_or_ambiguous');
-  return selectedProjects;
+  return selectProjects(rows(raw, 'projects'));
 }
 export function publicRows(raw, kind) {
   return rows(raw, kind).map(row => {
@@ -163,7 +153,7 @@ export async function credential(env, request = fetch) {
   return result.data.value;
 }
 export function commands(id) {
-  if (!projectIdentity(id)) fail('invalid_project');
+  if (!validProjectId(id)) fail('invalid_project');
   return {
     branches:['branch','list','--project',id,'--json'],
     services:['service','list','--project',id,'--branch','main','--json'],
