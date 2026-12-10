@@ -143,12 +143,15 @@ export function commands(id) {
     previewVariables:['project','env','list','--project',id,'--role','preview','--json'],
   };
 }
+export function platformCliPath(temp) {
+  return resolve(temp, 'fbmn-prisma-cli/node_modules/prisma/dist/prisma.js');
+}
 export async function main(env) {
   const token = await credential(env);
   const dir = mkdtempSync(join(tmpdir(), 'fbmn-prisma-read-'));
   try {
     mkdirSync(join(dir, 'home'));
-    const cli = resolve(env.RUNNER_TEMP, 'fbmn-prisma-cli/node_modules/prisma/build/index.js');
+    const cli = platformCliPath(env.RUNNER_TEMP);
     const childEnv = {PATH:env.PATH, HOME:join(dir,'home'), TMPDIR:dir, CI:'true', NO_COLOR:'1',
       PRISMA_SERVICE_TOKEN:token, PRISMA_WORKSPACE_ID:workspace};
     function read(args, phase) {

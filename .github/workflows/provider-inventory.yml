@@ -29,5 +29,6 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/fbmn-prisma-cli"
           npm install --prefix "$RUNNER_TEMP/fbmn-prisma-cli" --ignore-scripts --no-audit --no-fund --save-exact prisma@8.0.0-rc.40
+          test -f "$RUNNER_TEMP/fbmn-prisma-cli/node_modules/prisma/dist/prisma.js"
       - name: Read provider identities and variable names through repository OIDC
         run: node scripts/prisma-inventory.mjs
