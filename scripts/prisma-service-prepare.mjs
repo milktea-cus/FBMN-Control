@@ -1,5 +1,5 @@
-// Register only the canonical production API service ahead of its first deploy.
-// No application deployment, project/branch creation, variable reads or DB access.
+// The two canonical services were registered on 2026-12-10. Verify their
+// exact IDs read-only; never recreate a missing service or deploy here.
 import {mkdirSync,mkdtempSync,rmSync,appendFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -9,8 +9,8 @@ import {context,credential,cliResult,rows,targets,workspace,platformCliPath} fro
 
 const region='ap-southeast-1';
 const pins=Object.freeze({
-  'fbmn-order':Object.freeze({id:'ljz0slruw02mndemnp92loz2',branchId:'br_c5eg52n7lrgl7agez14ha8b2',ci:['FBMN CI']}),
-  'fbmn-control':Object.freeze({id:'efbzvt9xba8c7om7od49smet',branchId:'br_mu4m6xpa8cohr6nwfzv36oz5',ci:['FBMN Control CI','Order-Control integration']}),
+  'fbmn-order':Object.freeze({id:'ljz0slruw02mndemnp92loz2',branchId:'br_c5eg52n7lrgl7agez14ha8b2',serviceId:'cps_mzp3zeom4lzm4lze5j4c71y3',ci:['FBMN CI']}),
+  'fbmn-control':Object.freeze({id:'efbzvt9xba8c7om7od49smet',branchId:'br_mu4m6xpa8cohr6nwfzv36oz5',serviceId:'cps_rzkrr02qigc09kqiezhjf5lz',ci:['FBMN Control CI','Order-Control integration']}),
 });
 const require=(ok,code)=>{if(!ok)throw Error(code);};
 const idOf=value=>typeof value==='string'?value.replace(/^proj_/,''):null;
@@ -25,15 +25,18 @@ export function verifyBranch(raw,name){
   require(matches.length===1&&matches[0].id===pin.branchId&&matches[0].role==='production','production_branch_mismatch');
 }
 export function serviceRecord(service,name){
-  require(service&&service.name===name&&typeof service.id==='string'&&/^svc_[a-zA-Z0-9_-]{1,80}$/.test(service.id)&&
-    service.region===region&&service.liveVersionId===null&&service.liveUrl===null,'service_conflict_or_live');
+  const pin=pinFor(name);
+  require(service&&service.name===name,'service_name_mismatch');
+  // Real Prisma Compute IDs use cps_, not the svc_ placeholders in CLI tests.
+  require(service.id===pin.serviceId,'service_id_mismatch');
+  require(service.region===region,'service_region_mismatch');
+  require(service.liveVersionId===null&&service.liveUrl===null,'service_live_or_unknown');
   return {id:service.id,name,region};
 }
 export function existingService(raw,name){
   const services=rows(raw,'services');
-  // Refuse to mutate a project already containing unrelated or live services.
-  require(services.length<=1,'service_inventory_conflict');
-  return services.length?serviceRecord(services[0],name):null;
+  require(services.length===1,'service_inventory_conflict');
+  return serviceRecord(services[0],name);
 }
 export async function prepare(name,read){
   const project=verifyProject(await read(['project','list','--json'],'projects'),name);
@@ -41,19 +44,11 @@ export async function prepare(name,read){
   const serviceArgs=['service','list','--project',project,'--branch','main','--json'];
   verifyBranch(await read(branchArgs,'branches'),name);
   const before=existingService(await read(serviceArgs,'services'),name);
-  let service=before;
-  if(!service){
-    // The upstream CLI can create an unlisted branch, so check its exact
-    // production identity before the sole allowed mutation. No automatic retry.
-    const result=(await read(['service','create',name,'--project',project,'--branch','main','--region',region,'--json'],'services')).result;
-    require(idOf(result?.projectId)===pinFor(name).id&&result.branch==='main'&&typeof result.existing==='boolean','create_result_mismatch');
-    service=serviceRecord(result.service,name);
-  }
   verifyBranch(await read(branchArgs,'branches'),name);
   const after=existingService(await read(serviceArgs,'services'),name);
-  require(after&&after.id===service.id,'service_readback_mismatch');
+  require(after.id===before.id,'service_readback_mismatch');
   return {projectId:project,branch:'main',branchId:pinFor(name).branchId,service:after,
-    alreadyPresent:!!before,productionAuthorized:false,applicationDeployed:false,databaseInspected:false};
+    alreadyPresent:true,productionAuthorized:false,applicationDeployed:false,databaseInspected:false};
 }
 export async function verifyMainCi(env,name,request=fetch){
   const root='https://api.github.com/repos/'+env.GITHUB_REPOSITORY;
@@ -86,16 +81,15 @@ async function main(env){
     const report=await prepare(name,read);
     const output=JSON.stringify({...report,repository:env.GITHUB_REPOSITORY,sourceSha:env.GITHUB_SHA},null,2);
     console.log(output);
-    if(env.GITHUB_STEP_SUMMARY)appendFileSync(env.GITHUB_STEP_SUMMARY,'# FBMN production service registration\n\nNo deployment, DB connection or release.\n\n```json\n'+output+'\n```\n');
+    if(env.GITHUB_STEP_SUMMARY)appendFileSync(env.GITHUB_STEP_SUMMARY,'# FBMN production service readback\n\nNo deployment, DB connection or release.\n\n```json\n'+output+'\n```\n');
   }finally{rmSync(dir,{recursive:true,force:true});}
 }
-const safe=new Set(['unknown_project','project_id_mismatch','production_branch_mismatch','service_conflict_or_live','service_inventory_conflict',
-  'create_result_mismatch','service_readback_mismatch','github_token_missing','github_read_failed','main_advanced','ci_read_failed','main_ci_not_green','untrusted_context']);
+const safe=new Set(['unknown_project','project_id_mismatch','production_branch_mismatch','service_name_mismatch','service_id_mismatch','service_region_mismatch','service_live_or_unknown','service_inventory_conflict',
+  'service_readback_mismatch','github_token_missing','github_read_failed','main_advanced','ci_read_failed','main_ci_not_green','untrusted_context']);
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   main(process.env).catch(error=>{
-    // Provider response/CLI errors are not printed. Inspect existing state
-    // before any fresh attempt if a create response was lost.
-    console.error('FBMN service registration stopped: '+(safe.has(error?.message)?error.message:'provider_or_contract_failed'));
+    // Provider response/CLI errors are not printed. This path is read-only.
+    console.error('FBMN service readback stopped: '+(safe.has(error?.message)?error.message:'provider_or_contract_failed'));
     process.exitCode=1;
   });
 }
