@@ -9,7 +9,7 @@ const controlId = 'efbzvt9xba8c7om7od49smet';
 const codes = new Set(['untrusted_context','provider_read_failed','invalid_inventory_shape',
   'project_missing_or_ambiguous','control_project_mismatch','invalid_inventory_row','invalid_variable_name',
   'provider_auth_failed','provider_auth_invalid','provider_network_failed','oidc_unavailable','oidc_invalid',
-  'workspace_or_credential_mismatch','invalid_project','cli_read_failed','cli_json_invalid','inspection_incomplete']);
+  'workspace_or_credential_mismatch','workspace_id_missing','workspace_id_invalid','invalid_project','cli_read_failed','cli_json_invalid','inspection_incomplete']);
 const phases = new Set(['inspection','github_oidc','prisma_exchange','prisma_workspace','prisma_credential',
   'projects','branches','services','productionVariables','previewVariables']);
 class InspectionError extends Error {
@@ -57,13 +57,25 @@ export function rows(raw, kind) {
   if (!result || result.length > 1000) fail('invalid_inventory_shape');
   return result;
 }
+// Prisma CLI 8's pinned upstream workspace-id.ts strips exactly one wksp_
+// prefix when comparing credential and management API identities.
+function workspaceIdentity(value) {
+  if (value === undefined || value === null || value === '') fail('workspace_id_missing','prisma_workspace');
+  if (typeof value !== 'string' || !/^(?:wksp_)?[a-z0-9]{16,40}$/.test(value))
+    fail('workspace_id_invalid','prisma_workspace');
+  return value.replace(/^wksp_/, '');
+}
+const projectIdentity = value => typeof value === 'string' && /^(?:proj_)?[a-z0-9]{16,40}$/.test(value);
 export function targets(raw) {
   const all = rows(raw, 'projects');
   return ['fbmn-order', 'fbmn-control'].map(name => {
-    const selected = all.filter(p => p?.name === name);
-    if (selected.length !== 1 || !/^[a-z0-9]{16,40}$/.test(selected[0].id ?? '')) fail('project_missing_or_ambiguous');
+    // Pinned v8 serializeProjectList uses noun/label/id in its items.
+    const selected = all.filter(p => p?.name === name || (p?.noun === 'project' && p.label === name));
+    if (selected.length !== 1 || !projectIdentity(selected[0].id) ||
+        (selected[0].name !== undefined && selected[0].name !== name) ||
+        (selected[0].label !== undefined && selected[0].label !== name)) fail('project_missing_or_ambiguous');
     const id = selected[0].id;
-    if (name === 'fbmn-control' && id !== controlId) fail('control_project_mismatch');
+    if (name === 'fbmn-control' && id.replace(/^proj_/, '') !== controlId) fail('control_project_mismatch');
     return {name, id};
   });
 }
@@ -79,7 +91,7 @@ export function publicRows(raw, kind) {
     for (const key of ['id', 'name', 'projectId', 'branchId', 'role', 'status']) {
       const value = scalar(row[key]); if (value !== undefined) result[key] = value;
     }
-    for (const key of ['url', 'publicUrl']) {
+    for (const key of ['url', 'publicUrl', 'liveUrl']) {
       if (typeof row[key] !== 'string') continue;
       try {
         const u = new URL(row[key]);
@@ -129,13 +141,13 @@ export async function credential(env, request = fetch) {
   const result = await json('https://api.prisma.io/v1/auth/github-actions/token', {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token:oidc.value})
   }, request, 'prisma_exchange');
-  if (result?.data?.workspaceId !== workspace) fail('workspace_or_credential_mismatch','prisma_workspace');
+  if (workspaceIdentity(result?.data?.workspaceId) !== workspaceIdentity(workspace)) fail('workspace_or_credential_mismatch','prisma_workspace');
   if (typeof result?.data?.value !== 'string' || !/^[A-Za-z0-9._~-]{20,8192}$/.test(result.data.value))
     fail('workspace_or_credential_mismatch','prisma_credential');
   return result.data.value;
 }
 export function commands(id) {
-  if (!/^[a-z0-9]{16,40}$/.test(id)) fail('invalid_project');
+  if (!projectIdentity(id)) fail('invalid_project');
   return {
     branches:['branch','list','--project',id,'--json'],
     services:['service','list','--project',id,'--branch','main','--json'],
