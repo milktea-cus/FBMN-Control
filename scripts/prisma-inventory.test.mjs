@@ -15,18 +15,18 @@ test('only owner dispatch on canonical main can request a provider token',()=>{
   }
 });
 test('project selection never includes another project or trusts a renamed Control',()=>{
-  const list={ok:true,data:{projects:[{id:'o'.repeat(24),name:'fbmn-order'},
+  const list={ok:true,result:{items:[{id:'o'.repeat(24),name:'fbmn-order'},
     {id:'efbzvt9xba8c7om7od49smet',name:'fbmn-control'},{id:'t'.repeat(24),name:'other'}]}};
   assert.equal(targets(list).length,2);
-  assert.throws(()=>targets({ok:true,data:{projects:[...list.data.projects,list.data.projects[0]]}}));
-  assert.throws(()=>targets({ok:true,data:{projects:[list.data.projects[0],{id:'x'.repeat(24),name:'fbmn-control'}]}}));
+  assert.throws(()=>targets({ok:true,result:{items:[...list.result.items,list.result.items[0]]}}));
+  assert.throws(()=>targets({ok:true,result:{items:[list.result.items[0],{id:'x'.repeat(24),name:'fbmn-control'}]}}));
   assert.throws(()=>rows({ok:false,error:{summary:'secret'}},'projects'));
 });
 test('only public metadata is retained; variable values and unsafe URLs never escape',()=>{
   const canary='DO_NOT_PRINT_PRIVATE_KEY';
-  const vars=publicRows({ok:true,data:{variables:[{name:'TURSO_AUTH_TOKEN',value:canary,encryptedValue:canary,role:'production'}]}},'variables');
+  const vars=publicRows({ok:true,result:{variables:[{name:'TURSO_AUTH_TOKEN',value:canary,encryptedValue:canary,role:'production'}]}},'variables');
   assert.deepEqual(vars,[{name:'TURSO_AUTH_TOKEN'}]);
-  const services=publicRows({ok:true,data:{services:[{id:'api-a',name:'api',url:'https://api.example.com',secret:canary},
+  const services=publicRows({ok:true,result:{services:[{id:'api-a',name:'api',url:'https://api.example.com',secret:canary},
     {id:'api-b',url:'https://user:password@api.example.com'},
     {id:'api-c',url:'https://api.example.com/?token='+canary}]}},'services');
   assert.equal(services[0].origin,'https://api.example.com');
@@ -62,16 +62,26 @@ test('Prisma 8 management workspace prefix is equivalent only for the pinned ide
 });
 test('pinned CLI v8 project-list item and service liveUrl shapes are supported',()=>{
   const id='proj_efbzvt9xba8c7om7od49smet';
-  const items=[{noun:'project',label:'fbmn-order',id:'proj_'+'o'.repeat(24),status:null},
-    {noun:'project',label:'fbmn-control',id,status:null}];
-  assert.deepEqual(targets({ok:true,data:{items}}),[{name:'fbmn-order',id:items[0].id},{name:'fbmn-control',id}]);
+  const items=[{name:'fbmn-order',id:'proj_'+'o'.repeat(24),status:null},
+    {name:'fbmn-control',id,status:null}];
+  assert.deepEqual(targets({ok:true,result:{items}}),[{name:'fbmn-order',id:items[0].id},{name:'fbmn-control',id}]);
   assert.equal(commands(id).services[3],id);
-  assert.throws(()=>targets({ok:true,data:{items:[items[0],{...items[1],id:'proj_'+'x'.repeat(24)}]}}),/control_project_mismatch/);
-  assert.throws(()=>targets({ok:true,data:{items:[...items,items[1]]}}));
-  assert.throws(()=>targets({ok:true,data:{items:[items[0],{...items[1],name:'other'}]}}));
-  const services=publicRows({ok:true,data:{services:[{id:'svc_1',name:'api',liveUrl:'https://control.example.com'},
+  assert.throws(()=>targets({ok:true,result:{items:[items[0],{...items[1],id:'proj_'+'x'.repeat(24)}]}}),/control_project_mismatch/);
+  assert.throws(()=>targets({ok:true,result:{items:[...items,items[1]]}}));
+  assert.throws(()=>targets({ok:true,result:{items:[items[0],{...items[1],name:'other'}]}}));
+  assert.throws(()=>targets({ok:true,result:{items:[{...items[0],id:id.replace(/^proj_/, '')},items[1]]}}));
+  const services=publicRows({ok:true,result:{services:[{id:'svc_1',name:'api',liveUrl:'https://control.example.com'},
     {id:'svc_2',liveUrl:'https://control.example.com/?token=PRIVATE-CANARY'}]}},'services');
   assert.equal(services[0].origin,'https://control.example.com');
   assert.equal(services[1].origin,undefined);
   assert.ok(!JSON.stringify(services).includes('PRIVATE-CANARY'));
+});
+
+test('pinned env list reads variables metadata instead of display items',()=>{
+  const raw={ok:true,result:{items:[{name:'DATABASE_URL (production)',id:'env_1'}],
+    variables:[{key:'DATABASE_URL',id:'env_1',source:'production',value:'PRIVATE-CANARY'}]}};
+  assert.deepEqual(publicRows(raw,'variables'),[{name:'DATABASE_URL'}]);
+  assert.throws(()=>publicRows({ok:true,result:{items:raw.result.items}},'variables'),/invalid_inventory_shape/);
+  assert.deepEqual(publicRows({ok:true,result:{branches:[{id:'br_1',name:'main',role:'production'}]}},'branches'),
+    [{id:'br_1',name:'main',role:'production'}]);
 });
