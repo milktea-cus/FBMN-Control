@@ -5,10 +5,10 @@ import {pinFor} from './prisma-service-prepare.mjs';
 const name='fbmn-control',pin=pinFor(name),id='cpv_fixture';
 const app={id:pin.serviceId,name,projectId:'proj_'+pin.id,region:{id:'ap-southeast-1'},branchId:pin.branchId,latestDeploymentId:null,appEndpointDomain:null};
 const page=data=>({data,pagination:{hasMore:false,nextCursor:null}});
-function fixture({firstDetailError=false,foreign=false,live=false,wrongBranch=false,stopped=false}={}){
- const calls=[];let reads=0,post=0;
+function fixture({firstDetailError=false,postStopReadError=false,foreignAfterStop=false,foreign=false,live=false,wrongBranch=false,stopped=false}={}){
+ const calls=[];let reads=0,post=0,postReads=0;
  const appRow={...app,latestDeploymentId:live?id:null,appEndpointDomain:live?'example.prisma.app':null};
- const deployment=()=>({id,serviceId:foreign?'cps_other':pin.serviceId,status:stopped||post?'stopped':'running'});
+ const deployment=()=>({id,serviceId:(foreign||(foreignAfterStop&&post))?'cps_other':pin.serviceId,status:stopped||post?'stopped':'running'});
  const request=async(url,init)=>{
   const u=new URL(url);
   assert.equal(u.origin,'https://api.prisma.io');assert.equal(init.headers.Authorization,'Bearer fixture');
@@ -19,6 +19,7 @@ function fixture({firstDetailError=false,foreign=false,live=false,wrongBranch=fa
   if(u.pathname==='/v1/apps/'+pin.serviceId)return Response.json({data:appRow});
   if(u.pathname==='/v1/deployments/'+id){
    if(firstDetailError&&reads++===0)return new Response(null,{status:503});
+   if(postStopReadError&&post&&postReads++===0)return new Response(null,{status:503});
    return Response.json({data:deployment()});
   }
   if(u.pathname==='/v1/deployments/'+id+'/stop'&&init.method==='POST'){post++;return new Response(null,{status:204});}
@@ -37,4 +38,17 @@ test('reconciliation refuses other branch, foreign or promoted version; stopped 
   const f=fixture(options);await assert.rejects(()=>reconcileVersion(name,id,'fixture',f.request,opts));assert.equal(f.posts(),0);
  }
  const f=fixture({stopped:true});assert.equal((await reconcileVersion(name,id,'fixture',f.request,opts)).versionStopped,true);assert.equal(f.posts(),0);
+});
+
+test('a transient GET failure after stop is retried without repeating POST',async()=>{
+ const f=fixture({postStopReadError:true});
+ const receipt=await reconcileVersion(name,id,'fixture',f.request,opts);
+ assert.equal(receipt.versionStopped,true);
+ assert.equal(f.posts(),1);
+ assert.equal(receipt.schemaState,'UNKNOWN');
+});
+test('an identity mismatch during stop readback never proves stopped',async()=>{
+ const f=fixture({foreignAfterStop:true});
+ await assert.rejects(()=>reconcileVersion(name,id,'fixture',f.request,opts),/version_stop_unverified|version_stop_refused/);
+ assert.equal(f.posts(),1);
 });

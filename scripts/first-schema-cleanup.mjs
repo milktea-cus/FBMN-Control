@@ -17,8 +17,12 @@ export async function stopOwnedVersion(sdk,id,serviceId,{attempts=5,pause=sleep}
  const stopped=await sdk.stopDeployment({deploymentId:id});
  if(stopped.isErr())throw Error('version_stop_failed');
  for(let attempt=0;attempt<30;attempt++){
-  const state=await sdk.showDeployment({deploymentId:id});
-  if(state.isOk()&&state.value.id===id&&state.value.serviceId===serviceId&&state.value.status==='stopped')return;
+  // A transient rejected GET must not discard the remaining readback polls.
+  const state=await sdk.showDeployment({deploymentId:id}).catch(()=>null);
+  if(state?.isOk()){
+   need(state.value.id===id&&state.value.serviceId===serviceId,'version_stop_refused');
+   if(state.value.status==='stopped')return;
+  }
   await pause(2000);
  }
  throw Error('version_stop_unverified');
