@@ -48,3 +48,21 @@ test('missing and malformed exchanged workspace identities fail without emitting
     assert.ok(!JSON.stringify(result).includes('PRIVATE-CANARY'));
   }
 });
+
+test('pinned Prisma 8 NDJSON result envelope is decoded, even after progress events',()=>{
+  const frame={kind:'result',commandId:'project.list',timestamp:'2026-12-10T00:00:00Z',
+    envelope:{ok:true,commandId:'project.list',exitCode:0,diagnostics:[],nextActions:[],
+      result:{items:[{name:'fbmn-order',id:'proj_'+'o'.repeat(24),status:null},
+        {name:'fbmn-control',id:'proj_efbzvt9xba8c7om7od49smet',status:null}],count:2}}};
+  const progress={kind:'message',commandId:'project.list',text:'PRIVATE-CANARY'};
+  const stdout=[progress,frame].map(JSON.stringify).join('\n')+'\n';
+  const decoded=cliResult({status:0,stdout},'projects');
+  assert.deepEqual(decoded,{ok:true,result:frame.envelope.result});
+  assert.ok(!JSON.stringify(decoded).includes('PRIVATE-CANARY'));
+  for (const stream of [[progress],[frame,frame],[frame,progress],[{...frame,commandId:'other'}]]) {
+    assert.throws(()=>cliResult({status:0,stdout:stream.map(JSON.stringify).join('\n')},'projects'),/cli_json_invalid/);
+  }
+  for(const envelope of [{...frame.envelope,ok:false,error:{summary:'PRIVATE-CANARY'}},{...frame.envelope,exitCode:1}])
+    assert.throws(()=>cliResult({status:0,stdout:JSON.stringify({...frame,envelope})},'projects'),/provider_read_failed/);
+  assert.throws(()=>cliResult({status:0,stdout:JSON.stringify({ok:true,result:frame.envelope.result})},'projects'),/cli_json_invalid/);
+});

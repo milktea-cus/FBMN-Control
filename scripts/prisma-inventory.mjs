@@ -27,7 +27,27 @@ export function diagnostic(error) {
 }
 export function cliResult(result, phase) {
   if (result.status !== 0) fail('cli_read_failed', phase);
-  try { return JSON.parse(result.stdout); } catch { fail('cli_json_invalid', phase); }
+  // Prisma 8's --json emits an NDJSON stream ending with exactly one
+  // result frame. See cli-engine/src/events.ts and execution/settlement.ts.
+  // Never return/log progress frames, diagnostics or raw provider errors.
+  let frames;
+  try {
+    const lines = result.stdout.trim().split(/\r?\n/);
+    if (lines.length > 4096) fail('cli_json_invalid', phase);
+    frames = lines.map(line => JSON.parse(line));
+  } catch { fail('cli_json_invalid', phase); }
+  if (frames.some(frame => !frame || typeof frame !== 'object' || Array.isArray(frame) ||
+      typeof frame.kind !== 'string')) fail('cli_json_invalid', phase);
+  const frame = frames.at(-1);
+  if (frame.kind !== 'result' || frames.slice(0,-1).some(f => f.kind === 'result'))
+    fail('cli_json_invalid', phase);
+  const envelope = frame.envelope;
+  if (envelope?.ok !== true || envelope.exitCode !== 0) fail('provider_read_failed', phase);
+  if (typeof frame.commandId !== 'string' || frame.commandId !== envelope.commandId ||
+      frames.some(f => f.commandId !== frame.commandId) ||
+      !envelope.result || typeof envelope.result !== 'object' || Array.isArray(envelope.result))
+    fail('cli_json_invalid', phase);
+  return {ok:true, result:envelope.result};
 }
 const scalar = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_. -]{0,127}$/.test(value) ? value : undefined;
 export function context(env, event) {
@@ -45,16 +65,11 @@ export function context(env, event) {
 }
 export function rows(raw, kind) {
   if (raw?.ok !== true) fail('provider_read_failed');
-  const keys = [kind, 'items', 'data', 'result'];
-  function find(value, depth = 0) {
-    if (Array.isArray(value)) return value;
-    if (!value || typeof value !== 'object' || depth > 4) return undefined;
-    for (const key of keys) {
-      if (Object.hasOwn(value, key)) { const found = find(value[key], depth + 1); if (found) return found; }
-    }
-  }
-  const result = find(raw);
-  if (!result || result.length > 1000) fail('invalid_inventory_shape');
+  // Pinned v8 presenters use items for projects, branches/services for
+  // those lists, and variables (not the display items) for env metadata.
+  const field = {projects:'items',branches:'branches',services:'services',variables:'variables'}[kind];
+  const result = field && raw.result?.[field];
+  if (!Array.isArray(result) || result.length > 1000) fail('invalid_inventory_shape');
   return result;
 }
 // Prisma CLI 8's pinned upstream workspace-id.ts strips exactly one wksp_
@@ -68,16 +83,17 @@ function workspaceIdentity(value) {
 const projectIdentity = value => typeof value === 'string' && /^(?:proj_)?[a-z0-9]{16,40}$/.test(value);
 export function targets(raw) {
   const all = rows(raw, 'projects');
-  return ['fbmn-order', 'fbmn-control'].map(name => {
-    // Pinned v8 serializeProjectList uses noun/label/id in its items.
-    const selected = all.filter(p => p?.name === name || (p?.noun === 'project' && p.label === name));
-    if (selected.length !== 1 || !projectIdentity(selected[0].id) ||
-        (selected[0].name !== undefined && selected[0].name !== name) ||
-        (selected[0].label !== undefined && selected[0].label !== name)) fail('project_missing_or_ambiguous');
+  const selectedProjects = ['fbmn-order', 'fbmn-control'].map(name => {
+    // serializeList converts the presenter's label to the wire name.
+    const selected = all.filter(p => p?.name === name);
+    if (selected.length !== 1 || !projectIdentity(selected[0].id)) fail('project_missing_or_ambiguous');
     const id = selected[0].id;
     if (name === 'fbmn-control' && id.replace(/^proj_/, '') !== controlId) fail('control_project_mismatch');
     return {name, id};
   });
+  if (selectedProjects[0].id.replace(/^proj_/, '') === selectedProjects[1].id.replace(/^proj_/, ''))
+    fail('project_missing_or_ambiguous');
+  return selectedProjects;
 }
 export function publicRows(raw, kind) {
   return rows(raw, kind).map(row => {
