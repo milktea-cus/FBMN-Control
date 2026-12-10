@@ -62,11 +62,14 @@ export async function verifyMainCi(env,name,request=fetch){
   require(main?.commit?.sha===env.GITHUB_SHA,'main_advanced');
   const result=await get('/actions/runs?head_sha='+env.GITHUB_SHA+'&event=push&per_page=100');
   require(Array.isArray(result?.workflow_runs),'ci_read_failed');
+  const verified=[];
   for(const nameOfCi of pinFor(name).ci){
     const runs=result.workflow_runs.filter(r=>r.name===nameOfCi&&r.head_sha===env.GITHUB_SHA&&r.event==='push'&&r.head_branch==='main')
       .sort((a,b)=>b.id-a.id);
     require(runs.length&&runs[0].status==='completed'&&runs[0].conclusion==='success','main_ci_not_green');
+    verified.push(runs[0]);
   }
+  return verified;
 }
 async function main(env){
   const name=context(env,undefined,'prepare-service');

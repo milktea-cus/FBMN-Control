@@ -10,7 +10,7 @@
     "db:validate": "prisma validate",
     "db:migrate:local": "prisma migrate deploy",
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test scripts/*.test.mjs && node --test --test-concurrency=1 dist/test/*.test.js",
+    "test": "npm run build && node --experimental-sqlite --test scripts/*.test.mjs && node --test --test-concurrency=1 dist/test/*.test.js",
     "start": "node dist/src/index.js"
   },
   "dependencies": {
