@@ -36,10 +36,12 @@ export class ProjectSelectionError extends Error {
     this.selection=selectionEvidence(all);
   }
 }
-export function selectProjects(all) {
+export function selectProjects(all, expected=names) {
   const fail=(code,target)=>{throw new ProjectSelectionError(code,all,target);};
   if (!Array.isArray(all) || all.length > 1000) fail('invalid_inventory_shape');
-  const projects=names.map(name=>{
+  if(!Array.isArray(expected)||expected.length<1||expected.length>2||
+    new Set(expected).size!==expected.length||expected.some(name=>!names.includes(name))) fail('invalid_inventory_shape');
+  const projects=expected.map(name=>{
     const selected=all.filter(p=>p && typeof p === 'object' && !Array.isArray(p) && p.name===name);
     if(selected.length===0) fail('project_not_found',name);
     if(selected.length!==1) fail('project_name_ambiguous',name);
@@ -48,6 +50,6 @@ export function selectProjects(all) {
     if(name==='fbmn-control' && canonicalId(id)!==controlProjectId) fail('control_project_mismatch',name);
     return {name,id};
   });
-  if(canonicalId(projects[0].id)===canonicalId(projects[1].id)) fail('project_alias_collision');
+  if(new Set(projects.map(p=>canonicalId(p.id))).size!==projects.length) fail('project_alias_collision');
   return projects;
 }

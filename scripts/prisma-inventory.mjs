@@ -1,9 +1,10 @@
-import {appendFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync} from 'node:fs';
+import {appendFileSync, mkdirSync, mkdtempSync, rmSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {selectProjects,ProjectSelectionError,validProjectId} from './prisma-project-selection.mjs';
+import {repositoryProject} from './prisma-repository-scope.mjs';
 
 export const workspace = 'www1zvqhcflbnjgrtfvr7yrz';
 const codes = new Set(['untrusted_context','provider_read_failed','invalid_inventory_shape',
@@ -53,17 +54,8 @@ export function cliResult(result, phase) {
 }
 const scalar = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_. -]{0,127}$/.test(value) ? value : undefined;
 export function context(env, event) {
-  if (env.GITHUB_REPOSITORY !== 'milktea-cus/FBMN-Control' || env.GITHUB_REPOSITORY_ID !== '1489891113' ||
-      env.GITHUB_REPOSITORY_OWNER_ID !== '301684921' || env.GITHUB_ACTOR_ID !== '301684921' ||
-      !['workflow_dispatch','issue_comment'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_REF !== 'refs/heads/main' ||
-      env.GITHUB_HEAD_REF || !/^[a-f0-9]{40}$/.test(env.GITHUB_SHA ?? '') || env.PRISMA_SERVICE_TOKEN) fail('untrusted_context');
-  if (env.GITHUB_EVENT_NAME === 'issue_comment') {
-    const e = event ?? JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
-    if (e.action !== 'created' || e.comment?.body !== '/inspect fbmn providers ' + env.GITHUB_SHA ||
-        e.repository?.id !== 1489891113 || e.repository?.full_name !== env.GITHUB_REPOSITORY ||
-        e.repository?.default_branch !== 'main' ||
-        [e.sender,e.comment?.user].some(u => u?.id !== 301684921 || u?.type !== 'User')) fail('untrusted_context');
-  }
+  try { return repositoryProject(env,event); }
+  catch { fail('untrusted_context'); }
 }
 export function rows(raw, kind) {
   if (raw?.ok !== true) fail('provider_read_failed');
@@ -82,8 +74,8 @@ function workspaceIdentity(value) {
     fail('workspace_id_invalid','prisma_workspace');
   return value.replace(/^wksp_/, '');
 }
-export function targets(raw) {
-  return selectProjects(rows(raw, 'projects'));
+export function targets(raw, expected) {
+  return selectProjects(rows(raw, 'projects'),expected);
 }
 export function publicRows(raw, kind) {
   return rows(raw, kind).map(row => {
@@ -165,6 +157,7 @@ export function platformCliPath(temp) {
   return resolve(temp, 'fbmn-prisma-cli/node_modules/prisma/dist/prisma.js');
 }
 export async function main(env) {
+  const projectName=context(env);
   const token = await credential(env);
   const dir = mkdtempSync(join(tmpdir(), 'fbmn-prisma-read-'));
   try {
@@ -176,9 +169,9 @@ export async function main(env) {
       const r = spawnSync('bun', [cli, ...args], {cwd:dir, env:childEnv, encoding:'utf8', timeout:90000, maxBuffer:4*1024*1024});
       return cliResult(r, phase);
     }
-    const projects = targets(read(['project','list','--json'], 'projects'));
+    const projects = targets(read(['project','list','--json'], 'projects'),[projectName]);
     const report = {schemaVersion:1, workspaceId:workspace, sourceSha:env.GITHUB_SHA,
-      productionAuthorized:false, projects:[]};
+      repository:env.GITHUB_REPOSITORY,projectScope:projectName,productionAuthorized:false,projects:[]};
     let incomplete = false;
     for (const project of projects) {
       const item = {...project, queries:{}};
@@ -191,7 +184,7 @@ export async function main(env) {
     const output = JSON.stringify(report, null, 2);
     console.log(output);
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY,
-      '# FBMN provider inventory (read only)\n\nNo deployment or database mutation. Variable names only; credential values omitted.\n\n```json\n'+output+'\n```\n');
+      '# FBMN provider inventory (read only)\n\nRepository-scoped project only. No deployment or database mutation. Variable names only; credential values omitted.\n\n```json\n'+output+'\n```\n');
     if (incomplete) fail('inspection_incomplete');
   } finally { rmSync(dir, {recursive:true, force:true}); }
 }

@@ -1,0 +1,22 @@
+import {readFileSync} from 'node:fs';
+const scopes=Object.freeze({
+  'milktea-cus/FBMN-Control':{id:'1489891113',project:'fbmn-control'},
+  'milktea-cus/FBMN-Order':{id:'1487165614',project:'fbmn-order'},
+});
+// Each canonical repository's OIDC credential inspects only its own project.
+// There is no caller-provided project selector or long-lived-token fallback.
+export function repositoryProject(env,event){
+  const scope=Object.hasOwn(scopes,env.GITHUB_REPOSITORY??'')?scopes[env.GITHUB_REPOSITORY]:null;
+  if(!scope||env.GITHUB_REPOSITORY_ID!==scope.id||env.GITHUB_REPOSITORY_OWNER_ID!=='301684921'||
+    env.GITHUB_ACTOR_ID!=='301684921'||!['workflow_dispatch','issue_comment'].includes(env.GITHUB_EVENT_NAME)||
+    env.GITHUB_REF!=='refs/heads/main'||env.GITHUB_HEAD_REF||! /^[a-f0-9]{40}$/.test(env.GITHUB_SHA??'')||
+    env.PRISMA_SERVICE_TOKEN)throw Error('untrusted_context');
+  if(env.GITHUB_EVENT_NAME==='issue_comment'){
+    const e=event??JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
+    if(e.action!=='created'||e.comment?.body!=='/inspect fbmn providers '+env.GITHUB_SHA||
+      e.repository?.id!==Number(scope.id)||e.repository?.full_name!==env.GITHUB_REPOSITORY||
+      e.repository?.default_branch!=='main'||
+      [e.sender,e.comment?.user].some(u=>u?.id!==301684921||u?.type!=='User'))throw Error('untrusted_context');
+  }
+  return scope.project;
+}
