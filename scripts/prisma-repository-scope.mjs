@@ -5,15 +5,19 @@ const scopes=Object.freeze({
 });
 // Each canonical repository's OIDC credential inspects only its own project.
 // There is no caller-provided project selector or long-lived-token fallback.
-export function repositoryProject(env,event){
+export function repositoryProject(env,event,operation='inspect'){
   const scope=Object.hasOwn(scopes,env.GITHUB_REPOSITORY??'')?scopes[env.GITHUB_REPOSITORY]:null;
-  if(!scope||env.GITHUB_REPOSITORY_ID!==scope.id||env.GITHUB_REPOSITORY_OWNER_ID!=='301684921'||
+  if(!['inspect','prepare-service'].includes(operation)||!scope||env.GITHUB_REPOSITORY_ID!==scope.id||env.GITHUB_REPOSITORY_OWNER_ID!=='301684921'||
     env.GITHUB_ACTOR_ID!=='301684921'||!['workflow_dispatch','issue_comment'].includes(env.GITHUB_EVENT_NAME)||
     env.GITHUB_REF!=='refs/heads/main'||env.GITHUB_HEAD_REF||! /^[a-f0-9]{40}$/.test(env.GITHUB_SHA??'')||
     env.PRISMA_SERVICE_TOKEN)throw Error('untrusted_context');
+  if(operation==='prepare-service'&&(env.GITHUB_EVENT_NAME!=='issue_comment'||env.GITHUB_RUN_ATTEMPT!=='1'))throw Error('untrusted_context');
   if(env.GITHUB_EVENT_NAME==='issue_comment'){
     const e=event??JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
-    if(e.action!=='created'||e.comment?.body!=='/inspect fbmn providers '+env.GITHUB_SHA||
+    const prefix=operation==='prepare-service'?'/prepare fbmn api-service ':'/inspect fbmn providers ';
+    if(operation==='prepare-service'&&(!Number.isSafeInteger(e.issue?.number)||e.issue.number<1||
+      (scope.project==='fbmn-order'&&(e.issue.number!==2||e.issue.state!=='open'||e.issue.pull_request))))throw Error('untrusted_context');
+    if(e.action!=='created'||e.comment?.body!==prefix+env.GITHUB_SHA||
       e.repository?.id!==Number(scope.id)||e.repository?.full_name!==env.GITHUB_REPOSITORY||
       e.repository?.default_branch!=='main'||
       [e.sender,e.comment?.user].some(u=>u?.id!==301684921||u?.type!=='User'))throw Error('untrusted_context');

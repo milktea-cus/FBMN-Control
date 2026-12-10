@@ -53,8 +53,8 @@ export function cliResult(result, phase) {
   return {ok:true, result:envelope.result};
 }
 const scalar = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_. -]{0,127}$/.test(value) ? value : undefined;
-export function context(env, event) {
-  try { return repositoryProject(env,event); }
+export function context(env, event, operation='inspect') {
+  try { return repositoryProject(env,event,operation); }
   catch { fail('untrusted_context'); }
 }
 export function rows(raw, kind) {
@@ -127,8 +127,8 @@ async function json(url, init, request, phase) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch { fail('provider_auth_invalid', phase); }
 }
-export async function credential(env, request = fetch) {
-  context(env);
+export async function credential(env, request = fetch, operation='inspect') {
+  context(env,undefined,operation);
   let url;
   try { url = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL); } catch { fail('oidc_unavailable'); }
   if (url.protocol !== 'https:' || !url.hostname.endsWith('.actions.githubusercontent.com') ||
