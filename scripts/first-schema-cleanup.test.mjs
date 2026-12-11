@@ -24,3 +24,14 @@ test('cleanup refuses to guess when the provider cannot confirm ownership',async
  const sdk={async showApp(){return ok({id:app,latestDeploymentId:null});},async showDeployment(){return err;},async stopDeployment(){assert.fail('must not stop unknown version');}};
  await assert.rejects(()=>stopOwnedVersion(sdk,id,app,{attempts:2,pause:async()=>{}}),/version_stop_unverified/);
 });
+
+test('auth update cleanup never stops live predecessor or a promoted candidate',async()=>{
+ const previous='cpv_previous';let active=previous,stops=0;
+ const sdk={async showApp(){return ok({id:app,latestDeploymentId:active});},async showDeployment({deploymentId}){return ok({id:deploymentId,serviceId:app,status:stops?'stopped':'running'});},async stopDeployment({deploymentId}){assert.equal(deploymentId,id);stops++;return ok({});}};
+ await stopOwnedVersion(sdk,id,app,{expectedLive:previous,pause:async()=>{}});
+ assert.equal(stops,1);
+ await assert.rejects(()=>stopOwnedVersion(sdk,previous,app,{expectedLive:previous,pause:async()=>{}}),/version_stop_refused/);
+ active=id;
+ await assert.rejects(()=>stopOwnedVersion(sdk,id,app,{expectedLive:previous,pause:async()=>{}}),/version_stop_refused/);
+ assert.equal(stops,1);
+});

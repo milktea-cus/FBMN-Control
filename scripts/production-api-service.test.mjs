@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {verifyInitialApiService} from './production-api-service.mjs';
+import {verifyInitialApiService,verifyLiveApiService} from './production-api-service.mjs';
 const expected={id:'cps_fixture',projectId:'proj_fixture',name:'fbmn-control',region:'ap-southeast-1'};
 const initial={...expected,latestDeploymentId:null,appEndpointDomain:null};
 const domains=[null,undefined,'reserved.prisma.build','cps-fixture.ap-southeast-1.prisma.app','https://reserved.prisma.build','https://reserved.prisma.app/'];
@@ -49,4 +49,12 @@ test('live-state diagnostics expose classifications only, never domain values',(
     assert.equal(lines.length,7);
     assert.ok(lines.every(line=>!line.includes('secret-fixture')&&!line.includes('reserved.prisma.app')));
   }finally{console.info=saved;}
+});
+
+test('update requires exact predecessor id, service identity and canonical provider origin',()=>{
+ const live={id:'cpv_fixture',origin:'https://control.prisma.build'};
+ const app={...initial,latestDeploymentId:live.id,appEndpointDomain:'control.prisma.build'};
+ verifyLiveApiService(app,expected,live);
+ for(const value of [{...app,latestDeploymentId:null},{...app,latestDeploymentId:'cpv_other'},{...app,appEndpointDomain:'other.prisma.build'},{...app,appEndpointDomain:'https://control.prisma.build/path'},{...app,id:'cps_other'}])
+  assert.throws(()=>verifyLiveApiService(value,expected,live));
 });

@@ -1,12 +1,12 @@
 const need=(ok,code)=>{if(!ok)throw Error(code);};
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-export async function stopOwnedVersion(sdk,id,serviceId,{attempts=5,pause=sleep}={}){
+export async function stopOwnedVersion(sdk,id,serviceId,{attempts=5,pause=sleep,expectedLive=null}={}){
  let verified=false;
  for(let attempt=0;attempt<attempts;attempt++){
   const app=await sdk.showApp({appId:serviceId}).catch(()=>null);
   const version=await sdk.showDeployment({deploymentId:id}).catch(()=>null);
   if(app?.isOk()&&version?.isOk()){
-   need(app.value.id===serviceId&&app.value.latestDeploymentId==null&&
+   need(app.value.id===serviceId&&(app.value.latestDeploymentId??null)===expectedLive&&id!==expectedLive&&
      version.value.id===id&&version.value.serviceId===serviceId,'version_stop_refused');
    if(version.value.status==='stopped')return;
    verified=true;break;
