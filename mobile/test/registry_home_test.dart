@@ -13,11 +13,17 @@ class HomeClient implements ControlClient {
   Completer<Json>? pending;
   @override
   Future<Json> post(String action, Json body, {String? token}) async {
-    if (action == 'sign-in') return {'sessionToken': 'fixture.session',
-      'actor': {'subject': 'fixture-admin', 'email': body['email']}};
-    if (action != 'list') throw StateError('Unexpected mutation or detail call: $action');
+    if (action == 'sign-in') {
+      return {'sessionToken': 'fixture.session',
+        'actor': {'subject': 'fixture-admin', 'email': body['email']}};
+    }
+    if (action != 'list') {
+      throw StateError('Unexpected mutation or detail call: $action');
+    }
     requests.add(Map<String, dynamic>.from(body));
-    if (pending != null) return pending!.future;
+    if (pending != null) {
+      return pending!.future;
+    }
     return {'total': empty ? 0 : total, 'instances': empty ? <Json>[] : [
       {'id': 'fbmn-fixture', 'inventory': {'displayName': 'Nhà phân phối thử nghiệm'},
         'connection': 'OFFLINE', 'actualPaused': false, 'owner': null, 'heartbeat': null},
