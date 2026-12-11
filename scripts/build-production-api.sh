@@ -15,7 +15,15 @@ npm --prefix "$out" ci --omit=dev --ignore-scripts --no-audit --no-fund
 mkdir -p "$out/node_modules/.prisma"
 cp -R "$app/node_modules/.prisma/client" "$out/node_modules/.prisma/"
 cp -R "$app/dist/src" "$out/dist/"
-cp "$shared/first-schema-core.mjs" "$shared/production-api-boot.mjs" "$out/"
+cp "$shared/first-schema-core.mjs" "$shared/production-api-boot.mjs" "$shared/production-control-config.mjs" "$shared/production-control-business.mjs" "$shared/production-control-business-boot.mjs" "$out/"
+# Separate entrypoints; index.js remains the auth-only commissioning artifact.
+# The resolver package can be deployed independently without the registry DB,
+# Prisma dependencies, admin identity or Firebase credentials.
+mkdir -p "$out/resolver"
+cp "$out/dist/src/"{resolver,http,validation}.js "$out/resolver/"
+cp "$shared/production-resolver-config.mjs" "$out/resolver/config.mjs"
+cp "$shared/production-resolver-boot.mjs" "$out/resolver/index.mjs"
+printf '{"type":"commonjs","private":true}\n' > "$out/resolver/package.json"
 cp "$plan" "$out/plan.json"
 # Keep the generated client/WASM/runtime package files intact; Bun runs this
 # exact package directory. Do not bundle or copy environment files/databases.
@@ -26,8 +34,19 @@ if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/index.js" >"$RUNNER_TEMP/fb
  echo "Unconfigured production API unexpectedly ran"; exit 1
 fi
 grep -Fx 'FBMN_PRODUCTION_API_REFUSED' "$RUNNER_TEMP/fbmn-api-smoke.log"
+# These entrypoints must refuse incomplete or cross-role configuration.
+for entry in production-control-business-boot.mjs resolver/index.mjs; do
+ if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/$entry" >"$RUNNER_TEMP/fbmn-business-smoke.log" 2>&1; then
+  echo "Unconfigured production role unexpectedly ran"; exit 1
+ fi
+ grep -Ex 'FBMN_CONTROL_BUSINESS_REFUSED|FBMN_RESOLVER_REFUSED' "$RUNNER_TEMP/fbmn-business-smoke.log"
+done
 # Exercise precisely the shipped generated client and HTTP adapter with a
 # temporary LOCAL database. This test file is not part of the deploy artifact.
 cp "$shared/production-api-smoke.mjs" "$out/.smoke.mjs"
 bun "$out/.smoke.mjs"
 rm "$out/.smoke.mjs"
+
+cp "$shared/production-business-smoke.mjs" "$out/.business-smoke.mjs"
+bun "$out/.business-smoke.mjs"
+rm "$out/.business-smoke.mjs"
