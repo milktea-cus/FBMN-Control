@@ -125,6 +125,26 @@ test('publish immutable APK plus monotonic latest only after encrypted signer re
  const head=await retry(req('/v1/apps/control/install.apk','HEAD',undefined,{Range:'bytes=0-0'}),e);
  assert.equal(head.status,200);assert.equal(head.headers.get('content-length'),'4');
  assert.equal(head.headers.get('content-range'),null);assert.equal(await head.text(),'');
+ // Public delivery must work after the signing/publishing gate is disabled.
+ const locked=handler({...publish,mode:'disabled'},async()=>{throw Error('public route must not require auth');});
+ const clean=await locked(req('/v1/apps/control/latest'),e);
+ const tracked=await locked(req('/v1/apps/control/latest?utm_source=chat&version=999&objectKey=_private%2Fsigning%2Fcontrol.json'),e);
+ assert.equal(clean.status,200);assert.equal(tracked.status,200);
+ assert.deepEqual(await clean.json(),await tracked.json());
+ for(const path of ['/v1/apps/control/install.apk','/v1/apps/control/download/1.apk']){
+  for(const suffix of ['', '?utm_source=chat&version=999']){
+   const h=await locked(req(path+suffix,'HEAD',undefined,{Range:'bytes=0-0'}),e);
+   assert.equal(h.status,200);assert.equal(h.headers.get('content-length'),'4');
+   assert.equal(h.headers.get('content-disposition'),'attachment; filename="fbmn-control.apk"');
+   assert.equal(h.headers.get('content-range'),null);assert.equal(await h.text(),'');
+  }
+ }
+ assert.equal((await locked(req('/v1/apps/control/download/2.apk?version=1','HEAD'),e)).status,404);
+ assert.equal((await locked(req('/v1/apps/control/install.apk?utm_source=chat','POST',{}),e)).status,404);
+ assert.equal((await locked(req('/internal/v1/control/signing?utm_source=chat'),e)).status,404);
+ assert.equal((await locked(req('/_private/signing/control.json?utm_source=chat'),e)).status,404);
+ assert.equal((await locked(new Request('https://other.example/v1/apps/control/latest?source=chat'),e)).status,403);
+ assert.equal(e.RELEASES.puts+e.SIGNING_BACKUP.puts,writes);
  // A tampered latest pointer or a lower version is never recoverable.
  await e.RELEASES.put('control/latest.json',JSON.stringify({...m,notes:'tampered'}));
  assert.equal((await retry(req(prefix+'/state','GET',undefined,candidate),e)).status,409);

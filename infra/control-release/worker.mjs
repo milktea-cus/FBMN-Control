@@ -251,12 +251,17 @@ export function handler(config,auth=authorize) {
       if(!policy) return error(503,'not_configured');
       const url=new URL(req.url);
       if(url.origin!==policy.origin) return error(403,'wrong_origin');
-      if(url.search||url.hash) return error(404,'not_found');
+
+      const pub=/^\/v1\/apps\/(control)\/(latest|install\.apk|download\/(\d+)\.apk)$/.exec(url.pathname);
+      // Browsers and share links can append tracking parameters. Ignore them
+      // only on the fixed, public, read-only routes; never select an object,
+      // version, signer or authorization policy from query parameters.
+      const publicRead=!!pub&&['GET','HEAD'].includes(req.method);
+      if((url.search||url.hash)&&!publicRead)return error(404,'not_found');
       const bucket=env.RELEASES;
       if(!await verifyBinding(bucket,policy)) return error(503,'wrong_binding');
       if(url.pathname==='/health' && req.method==='GET') return json({ok:true});
-      const pub=/^\/v1\/apps\/(control)\/(latest|install\.apk|download\/(\d+)\.apk)$/.exec(url.pathname);
-      if(pub && ['GET','HEAD'].includes(req.method)) {
+      if(publicRead) {
         const [,ch,op,ver]=pub;
         if(policy.signerSha256===null)return error(404,'no_release');
         const current=await readLatest(bucket,ch,policy);
