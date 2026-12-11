@@ -1,28 +1,38 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'account_setup.dart';
+import 'session_store.dart';
 import 'control_api.dart';
 import 'registry_pages.dart';
 import 'ui.dart';
 import 'update_page.dart';
 
-void main()=>runApp(ControlApp(client:HttpControlClient()));
+void main(){
+  const origin=String.fromEnvironment('FBMN_CONTROL_API_ORIGIN');
+  runApp(ControlApp(client:HttpControlClient(),origin:origin,
+    store:safeHttps(origin,originOnly:true)==null?null:const AndroidControlSessionStore()));
+}
 class ControlApp extends StatefulWidget {
-  const ControlApp({super.key,required this.client});
+  const ControlApp({super.key,required this.client,this.store,this.origin=''});
   final ControlClient client;
+  final ControlSessionStore? store;
+  final String origin;
   @override State<ControlApp> createState()=>_ControlAppState();
 }
-class _ControlAppState extends State<ControlApp> with WidgetsBindingObserver {
-  late final ControlSession session=ControlSession(widget.client);
+class _ControlAppState extends State<ControlApp> {
+  late final ControlSession session=ControlSession(widget.client,store:widget.store,origin:widget.origin);
   final navigator=GlobalKey<NavigatorState>();
-  DateTime? background;
-  @override void initState(){super.initState();WidgetsBinding.instance.addObserver(this);}
-  @override void didChangeAppLifecycleState(AppLifecycleState state){
-    if(state==AppLifecycleState.paused)background=DateTime.now();
-    if(state==AppLifecycleState.resumed&&background!=null){
-      final elapsed=DateTime.now().difference(background!);background=null;
-      if(elapsed>const Duration(minutes:5)&&session.authenticated)unawaited(logout());
-    }
+  bool restoring=false,clearing=false;
+  String? restoreError;
+  @override void initState(){
+    super.initState();
+    if(widget.store!=null)restore();
+  }
+  Future<void> restore()async{
+    if(restoring||clearing)return;
+    setState((){restoring=true;restoreError=null;});
+    try{await session.restore();}
+    catch(e){if(mounted)restoreError=failureMessage(e);}
+    finally{if(mounted)setState(()=>restoring=false);}
   }
   void invalidated(){
     if(!session.authenticated&&mounted){
@@ -31,22 +41,45 @@ class _ControlAppState extends State<ControlApp> with WidgetsBindingObserver {
     }
   }
   Future<void> logout()async{
-    final ending=session.signOut();invalidated();
-    try{await ending;}catch(_){
-      final c=navigator.currentContext;
-      if(c!=null&&c.mounted){
-        ScaffoldMessenger.maybeOf(c)?.showSnackBar(const SnackBar(content:Text('Đã xóa phiên trên thiết bị; chưa xác nhận thu hồi phía máy chủ.')));
+    if(clearing)return;
+    setState(()=>clearing=true);
+    try{
+      await session.signOut();
+      if(mounted){restoreError=null;invalidated();}
+    }catch(e){
+      if(mounted){
+        if(e is ControlFailure&&e.code=='storage'){
+          restoreError='Chưa xóa được phiên đã lưu. Hãy thử đăng xuất lại.';
+          invalidated();
+        }else{
+          restoreError=null;invalidated();
+          final c=navigator.currentContext;
+          if(c!=null&&c.mounted)ScaffoldMessenger.maybeOf(c)?.showSnackBar(
+            const SnackBar(content:Text('Đã xóa phiên trên thiết bị; chưa xác nhận thu hồi phía máy chủ.')));
+        }
       }
-    }
+    }finally{if(mounted)setState(()=>clearing=false);}
   }
-  @override void dispose(){WidgetsBinding.instance.removeObserver(this);session.clear();widget.client.close();super.dispose();}
+  @override void dispose(){session.clear();widget.client.close();super.dispose();}
+  Widget recovery()=>Scaffold(body:SafeArea(child:Center(child:Padding(
+    padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      const Text('Khôi phục phiên FBMN Control',textAlign:TextAlign.center),
+      const SizedBox(height:16),
+      if(restoring||clearing)const CircularProgressIndicator()
+      else ...[
+        Text(restoreError??'',textAlign:TextAlign.center),
+        const SizedBox(height:12),
+        FilledButton(onPressed:restore,child:const Text('Thử lại')),
+        TextButton(onPressed:logout,child:const Text('Đăng xuất')),
+      ],
+    ])))));
   @override Widget build(BuildContext context)=>MaterialApp(
     navigatorKey:navigator,debugShowCheckedModeBanner:false,title:'FBMN Control',
     theme:ThemeData(useMaterial3:true,colorScheme:ColorScheme.fromSeed(seedColor:purple,surface:Colors.white),
       scaffoldBackgroundColor:const Color(0xfff4f0fb),appBarTheme:const AppBarTheme(backgroundColor:Color(0xfff4f0fb),foregroundColor:ink),
       inputDecorationTheme:InputDecorationTheme(filled:true,fillColor:Colors.white,border:OutlineInputBorder(borderRadius:BorderRadius.circular(16))),
       cardTheme:CardThemeData(color:Colors.white,elevation:0,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(20)))),
-    home:session.authenticated?RegistryHome(session:session,onInvalid:invalidated,onLogout:logout):
+    home:restoring||clearing||restoreError!=null?recovery():session.authenticated?RegistryHome(session:session,onInvalid:invalidated,onLogout:logout):
       SignInPage(session:session,onSuccess:(){if(mounted)setState((){});}));
 }
 class SignInPage extends StatefulWidget {
