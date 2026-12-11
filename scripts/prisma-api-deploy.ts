@@ -10,6 +10,7 @@ import {context,credential,cliResult,workspace,platformCliPath,rows} from './pri
 import {prepare,pinFor,verifyMainCi} from './prisma-service-prepare.mjs';
 import {validatePlan} from './first-schema-core.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
+import {verifyInitialApiService} from './production-api-service.mjs';
 const need=(ok:unknown,code:string)=>{if(!ok)throw Error(code);};
 const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 // Independently observed successful schema receipts and stopped versions.
@@ -63,7 +64,8 @@ async function main(env:NodeJS.ProcessEnv){
   const sdk=new ComputeClient(createManagementApiClient({token}));
   const app=await sdk.showApp({appId:pin.serviceId});
   if(app.isErr())throw Error('service_detail_failed');
-  need(app.value.id===pin.serviceId&&app.value.projectId===verified.projectId&&app.value.name===name&&app.value.region==='ap-southeast-1'&&app.value.latestDeploymentId===null&&app.value.appEndpointDomain===null,'service_detail_mismatch');
+  const expectedService={id:pin.serviceId,projectId:verified.projectId,name,region:'ap-southeast-1'};
+  verifyInitialApiService(app.value,expectedService);
   const versions=await sdk.listDeployments({appId:pin.serviceId});
   if(versions.isErr())throw Error('version_list_failed');
   need(versions.value.length===1&&versions.value[0].id===baseline.id&&versions.value[0].status==='stopped','unexpected_version_history');
@@ -85,7 +87,8 @@ async function main(env:NodeJS.ProcessEnv){
    await checkApi(endpoint,plan);
    await verifyMainCi(env,name);
    const before=await sdk.showApp({appId:pin.serviceId});
-   need(before.isOk()&&before.value.id===pin.serviceId&&before.value.latestDeploymentId===null&&before.value.appEndpointDomain===null,'unexpected_live_version');
+   if(before.isErr())throw Error('service_detail_failed');
+   verifyInitialApiService(before.value,expectedService);
    promotionRequested=true;
    const promoted=await sdk.promote({appId:pin.serviceId,deploymentId:id,timeoutSeconds:120,signal:AbortSignal.timeout(150000)});
    if(promoted.isErr())throw Error('promotion_result_unknown');
@@ -103,5 +106,5 @@ async function main(env:NodeJS.ProcessEnv){
   }
  }finally{rmSync(tmp,{recursive:true,force:true});}
 }
-const safe=new Set(['artifact_source_or_schema_mismatch','protected_policy_missing','runtime_variables_missing','service_detail_failed','service_detail_mismatch','version_list_failed','unexpected_version_history','deployment_result_unknown','deployment_identity_mismatch','version_ownership_mismatch','version_origin_mismatch','deployment_origin_invalid','api_readiness_unverified','unexpected_live_version','promotion_result_unknown','live_readback_failed','version_stop_refused','version_stop_failed','version_stop_unverified','main_ci_not_green','main_advanced','untrusted_context']);
+const safe=new Set(['artifact_source_or_schema_mismatch','protected_policy_missing','runtime_variables_missing','service_detail_failed','service_id_mismatch','service_project_mismatch','service_name_mismatch','service_region_mismatch','version_list_failed','unexpected_version_history','deployment_result_unknown','deployment_identity_mismatch','version_ownership_mismatch','version_origin_mismatch','deployment_origin_invalid','api_readiness_unverified','unexpected_live_version','promotion_result_unknown','live_readback_failed','version_stop_refused','version_stop_failed','version_stop_unverified','main_ci_not_green','main_advanced','untrusted_context']);
 main(process.env).catch((error:unknown)=>{const code=error instanceof Error?error.message:'';console.error('FBMN production API stopped: '+(safe.has(code)?code:'provider_or_contract_failed'));process.exitCode=1;});
