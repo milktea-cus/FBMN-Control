@@ -20,21 +20,22 @@ function claims(p=bootstrap){
  environment:p.environment,run_id:'123',iat:now,nbf:now-1,exp:now+300};
 }
 class Bucket{
- rows=new Map();puts=0;
+ rows=new Map();puts=0;failLatest=false;
  async head(key){return this.rows.get(key)??null;}
  async get(key){return this.head(key);}
  async put(key,value,options={}){
+  if(this.failLatest&&key==='control/latest.json'){this.failLatest=false;throw Error('interrupted latest');}
   if(options.onlyIf?.etagDoesNotMatch==='*'&&this.rows.has(key))return null;
   if(options.onlyIf?.etagMatches&&this.rows.get(key)?.etag!==options.onlyIf.etagMatches)return null;
   const bytes=typeof value==='string'?new TextEncoder().encode(value):new Uint8Array(await new Response(value).arrayBuffer());
-  const obj={size:bytes.byteLength,etag:String(++this.puts),httpEtag:'"fixture"',checksums:{sha256:await crypto.subtle.digest('SHA-256',bytes)},
+  const obj={customMetadata:options.customMetadata??{},size:bytes.byteLength,etag:String(++this.puts),httpEtag:'"fixture"',checksums:{sha256:await crypto.subtle.digest('SHA-256',bytes)},
    text:async()=>new TextDecoder().decode(bytes),json:async()=>JSON.parse(new TextDecoder().decode(bytes))};
   this.rows.set(key,obj);return obj;
  }
 }
 const signingKey='_private/signing/control.json';
 const fixture={p12:'ZmFrZQ==',password:'c'.repeat(48),signerSha256:fingerprint};
-const req=(path,method='GET',value)=>{const body=value===undefined?undefined:JSON.stringify(value);return new Request(identity.origin+path,{method,headers:body?{'content-length':String(new TextEncoder().encode(body).length)}:{},body});};
+const req=(path,method='GET',value,headers={})=>{const body=value===undefined?undefined:JSON.stringify(value);return new Request(identity.origin+path,{method,headers:{...headers,...(body?{'content-length':String(new TextEncoder().encode(body).length)}:{})},body});};
 async function env(){
  const e={RELEASES:new Bucket(),SIGNING_BACKUP:new Bucket(),FBMN_CONTROL_WRAP_KEY:{get:async()=>'d'.repeat(64)}};
  await e.RELEASES.put(INSTANCE_MARKER,JSON.stringify(marker(bootstrap,'release')));
@@ -91,14 +92,42 @@ test('publish immutable APK plus monotonic latest only after encrypted signer re
  assert.equal((await h(req('/internal/v1/control/signing','PUT',fixture),e)).status,201);
  const p=handler(publish,async()=>claims(publish)),bytes=new Uint8Array([1,2,3,4]);
  const sha=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
- const prefix='/internal/v1/control/releases/1';
- const stage=()=>new Request(identity.origin+prefix+'/apk',{method:'PUT',headers:{'content-length':'4','x-apk-sha256':sha},body:bytes});
+ const prefix='/internal/v1/control/releases/1', candidate={'x-candidate-sha256':'f'.repeat(64)};
+ const stage=()=>new Request(identity.origin+prefix+'/apk',{method:'PUT',headers:{...candidate,'content-length':'4','x-apk-sha256':sha},body:bytes});
+ assert.deepEqual(await (await p(req(prefix+'/state','GET',undefined,candidate),e)).json(),{status:'missing'});
  assert.equal((await p(stage(),e)).status,201);
+ assert.deepEqual(await (await p(req(prefix+'/state','GET',undefined,candidate),e)).json(),{status:'staged',size:4,sha256:sha});
  const m={schema:1,app:'control',channel:'control',packageName:publish.applicationId,signerSha256:fingerprint,
  versionCode:1,versionName:'0.1.0',minSupportedVersionCode:1,size:4,sha256:sha,
  objectKey:'control/releases/1/fbmn-control.apk',notes:'release',releasedAt:'2026-12-11T00:00:00.000Z'};
- assert.equal((await p(req(prefix+'/promote','POST',m),e)).status,200);
- assert.deepEqual(await (await p(req('/v1/apps/control/latest'),e)).json(),{...m,downloadUrl:'/v1/apps/control/download/1.apk'});
- assert.equal((await p(req(prefix+'/promote','POST',m),e)).status,409);
- assert.equal((await p(stage(),e)).status,409);
+ e.RELEASES.failLatest=true;
+ assert.equal((await p(req(prefix+'/promote','POST',m,candidate),e)).status,500);
+ const historyKey='control/releases/1/manifest.json';
+ const initialHistory=await (await e.RELEASES.get(historyKey)).text();
+ assert.equal(await e.RELEASES.get('control/latest.json'),null);
+ assert.deepEqual(await (await p(req(prefix+'/state','GET',undefined,candidate),e)).json(),{status:'recorded',size:4,sha256:sha,manifest:m});
+ const retry=handler(publish,async()=>({...claims(publish),run_id:'124'}));
+ const differentTime={...m,releasedAt:'2026-12-11T00:10:00.000Z'};
+ assert.equal((await retry(req(prefix+'/promote','POST',{...differentTime,notes:'changed'},candidate),e)).status,409);
+ const promoted=await retry(req(prefix+'/promote','POST',differentTime,candidate),e);
+ assert.equal(promoted.status,200);assert.deepEqual(await promoted.json(),m);
+ assert.equal(await (await e.RELEASES.get(historyKey)).text(),initialHistory);
+ assert.deepEqual(await (await retry(req('/v1/apps/control/latest'),e)).json(),{...m,downloadUrl:'/v1/apps/control/download/1.apk'});
+ const writes=e.RELEASES.puts+e.SIGNING_BACKUP.puts;
+ assert.deepEqual(await (await retry(req(prefix+'/state','GET',undefined,candidate),e)).json(),{status:'published',size:4,sha256:sha,manifest:m});
+ assert.equal(e.RELEASES.puts+e.SIGNING_BACKUP.puts,writes);
+ assert.equal((await retry(req(prefix+'/state','GET',undefined,{'x-candidate-sha256':'a'.repeat(64)}),e)).status,409);
+ const other={...publish,sourceSha:'e'.repeat(40)};
+ const otherClaims={...claims(other),sha:other.sourceSha,workflow_sha:other.sourceSha};
+ assert.equal((await handler(other,async()=>otherClaims)(req(prefix+'/state','GET',undefined,candidate),e)).status,409);
+ assert.equal((await retry(req(prefix+'/promote','POST',m,candidate),e)).status,409);
+ assert.equal((await retry(stage(),e)).status,409);
+ const head=await retry(req('/v1/apps/control/install.apk','HEAD',undefined,{Range:'bytes=0-0'}),e);
+ assert.equal(head.status,200);assert.equal(head.headers.get('content-length'),'4');
+ assert.equal(head.headers.get('content-range'),null);assert.equal(await head.text(),'');
+ // A tampered latest pointer or a lower version is never recoverable.
+ await e.RELEASES.put('control/latest.json',JSON.stringify({...m,notes:'tampered'}));
+ assert.equal((await retry(req(prefix+'/state','GET',undefined,candidate),e)).status,409);
+ await e.RELEASES.put('control/latest.json',JSON.stringify({...m,versionCode:2,objectKey:'control/releases/2/fbmn-control.apk'}));
+ assert.equal((await retry(req(prefix+'/state','GET',undefined,candidate),e)).status,409);
 });

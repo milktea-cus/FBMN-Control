@@ -294,43 +294,93 @@ def sign(candidate,key,password,signer,directory):
     need(actual==signer,"apk_signer_mismatch")
     return signed
 
+def verify_signed(apk, signer):
+    verify_candidate(apk)
+    actual=verified_signer(run([tools()/"apksigner","verify","--verbose","--print-certs",apk]).decode())
+    need(actual==signer,"apk_signer_mismatch")
+
+def manifest_fields(name,code,signer,size,sha):
+    return {"schema":1,"app":"control","channel":"control","packageName":PACKAGE,
+            "versionCode":code,"versionName":name,"minSupportedVersionCode":1,"size":size,"sha256":sha,
+            "signerSha256":signer,"objectKey":"control/releases/"+str(code)+"/fbmn-control.apk",
+            "notes":"FBMN Control "+name}
+
+def exact_manifest(value, stable):
+    need(isinstance(value,dict) and set(value)==set(stable)|{"releasedAt"}
+         and all(value[k]==v for k,v in stable.items())
+         and isinstance(value["releasedAt"],str)
+         and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z",value["releasedAt"]),
+         "manifest_readback")
+    return value
+
+def verify_download(path,mode,headers,apk,directory,label):
+    # Check the exact immutable bytes and range before exposing a new release,
+    # and repeat through the public route after the latest pointer commits.
+    size,sha=apk.stat().st_size,digest(apk)
+    downloaded=directory/(label+".apk")
+    _,count,_=request("GET",path,mode,headers=headers,download=downloaded)
+    need(count==size and digest(downloaded)==sha,"download_digest")
+    ranged=directory/(label+"-range.bin")
+    end=min(1023,size-1)
+    _,n,h=request("GET",path,mode,headers={**headers,"Range":"bytes=0-"+str(end)},download=ranged,expected=(206,))
+    response_headers={k.lower():v for k,v in h.items()}
+    with apk.open("rb") as stream:
+        need(n==end+1 and ranged.read_bytes()==stream.read(end+1)
+             and response_headers.get("content-range")=="bytes 0-"+str(end)+"/"+str(size),"download_range")
+    return downloaded
+
 def publish(directory):
     state=readiness("publish")
     candidate=fetch_candidate(directory)
     name,code=verify_candidate(candidate)
-    _,data=request("GET","/internal/v1/control/signing","publish")
-    key,password,signer=restore(data,directory)
-    need(signer==state["signerSha256"],"protected_signer_mismatch")
-    apk=sign(candidate,key,password,signer,directory)
-    size,sha=apk.stat().st_size,digest(apk)
-    check_main()
-    readiness("publish")
+    signer=state["signerSha256"]
+    candidate_headers={"X-Candidate-SHA256":digest(candidate)}
     prefix="/internal/v1/control/releases/"+str(code)
-    _,receipt=request("PUT",prefix+"/apk","publish",file=apk,headers={"X-APK-SHA256":sha},expected=(200,201))
-    need(receipt["size"]==size and receipt["sha256"]==sha,"stage_receipt")
-    staged=directory/"staged.apk"
-    _,count,_=request("GET",prefix+"/apk","publish",download=staged)
-    need(count==size and digest(staged)==sha,"staged_digest")
-    check_main()
-    m={"schema":1,"app":"control","channel":"control","packageName":PACKAGE,
-       "versionCode":code,"versionName":name,"minSupportedVersionCode":1,"size":size,"sha256":sha,
-       "signerSha256":signer,"objectKey":"control/releases/"+str(code)+"/fbmn-control.apk",
-       "notes":"FBMN Control "+name,"releasedAt":datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")}
-    _,promoted=request("POST",prefix+"/promote","publish",body=m)
-    need(promoted==m,"promotion_receipt")
+    _,observed=request("GET",prefix+"/state","publish",headers=candidate_headers)
+    phase=observed.get("status")
+    need(phase in ("missing","staged","recorded","published"),"invalid_release_state")
+    if phase=="missing":
+        # Access signing material only if there is no existing immutable APK.
+        _,data=request("GET","/internal/v1/control/signing","publish")
+        key,password,restored=restore(data,directory)
+        need(restored==signer,"protected_signer_mismatch")
+        apk=sign(candidate,key,password,signer,directory)
+        size,sha=apk.stat().st_size,digest(apk)
+        check_main()
+        readiness("publish")
+        _,receipt=request("PUT",prefix+"/apk","publish",file=apk,
+                          headers={**candidate_headers,"X-APK-SHA256":sha},expected=(200,201))
+        need(receipt["size"]==size and receipt["sha256"]==sha,"stage_receipt")
+    else:
+        # Never re-sign an already staged or published version. Recover the
+        # exact object bound to the candidate digest, then verify its APK.
+        size,sha=observed["size"],observed["sha256"]
+        need(type(size) is int and 0<size<=MAX_APK and HASH.fullmatch(sha or ""),"invalid_release_state")
+        apk=directory/"recovered.apk"
+        _,count,_=request("GET",prefix+"/apk","publish",headers=candidate_headers,download=apk)
+        need(count==size and digest(apk)==sha,"staged_digest")
+    verify_signed(apk,signer)
+    stable=manifest_fields(name,code,signer,size,sha)
+    if phase in ("recorded","published"):
+        m=exact_manifest(observed["manifest"],stable)
+    else:
+        m={**stable,"releasedAt":datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00","Z")}
+    if phase!="published":
+        # A failed pre-public check keeps latest unchanged. A failure after CAS
+        # is an ambiguous publication result; fresh exact owner command recovers.
+        staged=verify_download(prefix+"/apk","publish",candidate_headers,apk,directory,"staged")
+        verify_signed(staged,signer)
+        check_main()
+        readiness("publish")
+        _,promoted=request("POST",prefix+"/promote","publish",body=m,headers=candidate_headers)
+        m=exact_manifest(promoted,stable)
+        print("FBMN Control latest pointer committed; verifying public delivery",flush=True)
+    else:
+        print("FBMN Control existing publication found; read-only verification",flush=True)
     _,public=request("GET","/v1/apps/control/latest")
     need(public=={**m,"downloadUrl":"/v1/apps/control/download/"+str(code)+".apk"},"public_manifest")
-    downloaded=directory/"public.apk"
-    _,count,_=request("GET",public["downloadUrl"],download=downloaded)
-    need(count==size and digest(downloaded)==sha,"public_digest")
-    need(verified_signer(run([tools()/"apksigner","verify","--verbose","--print-certs",downloaded]).decode())==signer,
-         "public_signer_mismatch")
-    ranged=directory/"range.bin"
-    _,n,h=request("GET",public["downloadUrl"],headers={"Range":"bytes=0-1023"},download=ranged,expected=(206,))
-    headers={k.lower():v for k,v in h.items()}
-    with apk.open("rb") as f:
-        need(n==1024 and ranged.read_bytes()==f.read(1024) and headers.get("content-range")=="bytes 0-1023/"+str(size),
-             "public_range")
+    downloaded=verify_download(public["downloadUrl"],None,{},apk,directory,"public")
+    verify_signed(downloaded,signer)
     print("FBMN Control APK live "+json.dumps({"sourceSha":os.environ["GITHUB_SHA"],"versionCode":code,
           "versionName":name,"packageName":PACKAGE,"sha256":sha,"signerSha256":signer,
           "size":size,"installUrl":ORIGIN+"/v1/apps/control/install.apk"}),flush=True)

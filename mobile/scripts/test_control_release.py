@@ -1,5 +1,5 @@
 import unittest
-from control_release import candidate_artifact, verified_signer, storage_url
+from control_release import candidate_artifact, verified_signer, storage_url, manifest_fields, exact_manifest
 
 class ReleaseTests(unittest.TestCase):
     def test_exact_signer_not_public_key_or_source_stamp(self):
@@ -25,6 +25,15 @@ class ReleaseTests(unittest.TestCase):
                 candidate_artifact(run,jobs,{"artifacts":[bad],"total_count":1},sha)
         with self.assertRaises(ValueError):
             candidate_artifact(run,{"jobs":[{**job,"head_sha":"b"*40}],"total_count":1},artifacts,sha)
+    def test_recovered_manifest_accepts_original_time_only_with_exact_stable_fields(self):
+        stable=manifest_fields("0.1.0",1,"a"*64,123,"b"*64)
+        original={**stable,"releasedAt":"2026-12-11T00:00:00.000Z"}
+        self.assertEqual(exact_manifest(original,stable),original)
+        for bad in ({**original,"sha256":"c"*64},{**original,"versionCode":2},
+                    {**original,"releasedAt":"invalid"},{**original,"sourceSha":"a"*40}):
+            with self.assertRaises(ValueError):
+                exact_manifest(bad,stable)
+
     def test_signed_storage_redirect_never_forwards_token(self):
         self.assertEqual(storage_url("https://storage.example/blob?sig=fixture"),"https://storage.example/blob?sig=fixture")
         for bad in ("http://storage.example/a","https://user@storage.example/a","https://storage.example:444/a"):

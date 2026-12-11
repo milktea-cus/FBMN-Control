@@ -47,10 +47,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
       - name: Recheck protected main-only policy
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,4 +55,12 @@ jobs:
       - name: Bootstrap durable signer or sign exact CI artifact and publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 mobile/scripts/control_release.py production
+        run: |
+          set -euo pipefail
+          # Use the hosted runner's preinstalled JDK; no mutable setup action
+          # or dependency installation runs in the signer/OIDC trust boundary.
+          test -x "$JAVA_HOME_17_X64/bin/keytool"
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          python3 mobile/scripts/control_release.py production

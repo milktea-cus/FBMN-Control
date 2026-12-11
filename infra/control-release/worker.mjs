@@ -128,7 +128,7 @@ function objectMatches(obj,size,sha) {
 async function download(req,bucket,key,head,cache='no-store') {
   const h = new Headers({...NO_STORE,'cache-control':cache,'content-type':'application/vnd.android.package-archive',
     'accept-ranges':'bytes','etag':head.httpEtag,'content-disposition':'attachment; filename="'+key.split('/').at(-1)+'"'});
-  const range = req.headers.has('if-range') && req.headers.get('if-range')!==head.httpEtag ? null : parseRange(req.headers.get('range'),head.size);
+  const range = req.method!=='GET' || (req.headers.has('if-range') && req.headers.get('if-range')!==head.httpEtag) ? null : parseRange(req.headers.get('range'),head.size);
   if (range===false) {h.set('content-range','bytes */'+head.size);return new Response(null,{status:416,headers:h});}
   h.set('content-length',String(range?range.length:head.size));
   if(range) h.set('content-range','bytes '+range.offset+'-'+(range.offset+range.length-1)+'/'+head.size);
@@ -143,33 +143,92 @@ async function download(req,bucket,key,head,cache='no-store') {
   void obj.body.pipeTo(writable).catch(()=>{});
   return new Response(readable,{status,headers:h});
 }
-async function stage(req,bucket,ch,v,policy) {
-  const size=Number(req.headers.get('content-length')), sha=req.headers.get('x-apk-sha256')||'';
-  if (!Number.isSafeInteger(size)||size<=0||size>MAX_APK||!HASH.test(sha)||!req.body) return error(400,'invalid_apk');
+// Bind an immutable signed object to the exact reviewed unsigned candidate
+// and source. The same authorized release can recover after any lost response;
+// a different commit, candidate, version or signer cannot adopt the object.
+const candidateHash=req=>req.headers.get('x-candidate-sha256')||'';
+function stageIdentity(head,claims,policy,candidate){
+  return !!head && HASH.test(candidate) && Number.isSafeInteger(head.size) &&
+    head.size>0 && head.size<=MAX_APK && !!head.checksums?.sha256 &&
+    HASH.test(hex(head.checksums.sha256)) &&
+    head.customMetadata?.sourceSha===claims.sha &&
+    head.customMetadata?.candidateSha256===candidate &&
+    head.customMetadata?.signerSha256===policy.signerSha256;
+}
+function sameManifest(a,b,ignoreTime=false){
+  const x=cleanManifest(a),y=cleanManifest(b);
+  return Object.keys(x).every(k=>(ignoreTime&&k==='releasedAt')||x[k]===y[k]);
+}
+async function readHistory(bucket,ch,v){
+  const obj=await bucket.get(historyKey(ch,v));
+  if(!obj)return null;
+  if(!Number.isSafeInteger(obj.size)||obj.size<1||obj.size>16384)throw Error('invalid history size');
+  return await obj.json();
+}
+function historyMatches(history,head,ch,v,claims,policy,candidate){
+  return !!history && validateManifest(history,ch,v,policy) &&
+    history.sourceSha===claims.sha && history.candidateSha256===candidate &&
+    typeof history.runId==='string' && /^[0-9]+$/.test(history.runId) &&
+    objectMatches(head,history.size,history.sha256);
+}
+async function releaseState(req,bucket,ch,v,claims,policy){
+  const candidate=candidateHash(req);
+  if(!HASH.test(candidate))return error(400,'invalid_candidate');
+  const current=await readLatest(bucket,ch,policy);
+  if(current&&v<current.value.versionCode)return error(409,'non_monotonic_version');
+  const head=await bucket.head(apkKey(ch,v)), history=await readHistory(bucket,ch,v);
+  if(!head){
+    if(history||current?.value.versionCode===v)return error(409,'release_state_conflict');
+    return json({status:'missing'});
+  }
+  if(!stageIdentity(head,claims,policy,candidate))return error(409,'immutable_apk');
+  if(history&&!historyMatches(history,head,ch,v,claims,policy,candidate))
+    return error(409,'immutable_manifest');
+  const published=current?.value.versionCode===v;
+  if(published&&(!history||!sameManifest(current.value,history)))
+    return error(409,'release_state_conflict');
+  return json({status:published?'published':history?'recorded':'staged',
+    size:head.size,sha256:hex(head.checksums.sha256),
+    ...(history?{manifest:cleanManifest(history)}:{})});
+}
+async function stage(req,bucket,ch,v,claims,policy) {
+  const size=Number(req.headers.get('content-length')), sha=req.headers.get('x-apk-sha256')||'', candidate=candidateHash(req);
+  if (!Number.isSafeInteger(size)||size<=0||size>MAX_APK||!HASH.test(sha)||!HASH.test(candidate)||!req.body)
+    return error(400,'invalid_apk');
   const current=await readLatest(bucket,ch,policy);
   if(current && v<=current.value.versionCode) return error(409,'non_monotonic_version');
   const key=apkKey(ch,v), old=await bucket.head(key);
-  if(old) return objectMatches(old,size,sha)?json({size,sha256:sha,alreadyStaged:true}):error(409,'immutable_apk');
+  if(old) return stageIdentity(old,claims,policy,candidate)&&objectMatches(old,size,sha)
+    ?json({size,sha256:sha,alreadyStaged:true}):error(409,'immutable_apk');
+  if(await readHistory(bucket,ch,v))return error(409,'release_state_conflict');
   const saved=await bucket.put(key,req.body,{onlyIf:createOnly(),sha256:sha,
+    customMetadata:{sourceSha:claims.sha,candidateSha256:candidate,signerSha256:policy.signerSha256},
     httpMetadata:{contentType:'application/vnd.android.package-archive'}});
   if(!saved) return error(409,'immutable_apk');
-  if(!objectMatches(saved,size,sha)) return error(409,'checksum_mismatch');
+  if(!stageIdentity(saved,claims,policy,candidate)||!objectMatches(saved,size,sha))return error(409,'checksum_mismatch');
   return json({size,sha256:sha},201);
 }
 async function promote(req,bucket,env,ch,v,claims,policy) {
-  const raw=await boundedJson(req,12000);
-  if(!validateManifest(raw,ch,v,policy)) return error(400,'invalid_manifest');
-  const m=cleanManifest(raw), current=await readLatest(bucket,ch,policy);
+  const raw=await boundedJson(req,12000), candidate=candidateHash(req);
+  if(!HASH.test(candidate)||!validateManifest(raw,ch,v,policy)) return error(400,'invalid_manifest');
+  let m=cleanManifest(raw);
+  const current=await readLatest(bucket,ch,policy);
   if(current && v<=current.value.versionCode) return error(409,'non_monotonic_version');
   if(current && m.minSupportedVersionCode<current.value.minSupportedVersionCode) return error(409,'min_version_regression');
   const signing=await loadSigning(bucket,env,ch,policy);
   if(!signing || signing.signerSha256!==m.signerSha256 || (current && current.value.signerSha256!==m.signerSha256)) return error(409,'signer_mismatch');
-  if(!objectMatches(await bucket.head(m.objectKey),m.size,m.sha256)) return error(409,'artifact_not_verified');
-  const history={...m,sourceSha:claims.sha,runId:claims.run_id};
+  const head=await bucket.head(m.objectKey);
+  if(!stageIdentity(head,claims,policy,candidate)||!objectMatches(head,m.size,m.sha256))
+    return error(409,'artifact_not_verified');
+  const history={...m,sourceSha:claims.sha,candidateSha256:candidate,runId:claims.run_id};
   const hk=historyKey(ch,v);
   if(!await bucket.put(hk,JSON.stringify(history),{onlyIf:createOnly()})) {
-    const prior=await bucket.get(hk);
-    if(!prior || JSON.stringify(await prior.json())!==JSON.stringify(history)) return error(409,'immutable_manifest');
+    const prior=await readHistory(bucket,ch,v);
+    if(!historyMatches(prior,head,ch,v,claims,policy,candidate)||!sameManifest(prior,m,true))
+      return error(409,'immutable_manifest');
+    // Preserve the first immutable history's time and provenance. A retry
+    // neither replaces that history nor bypasses the latest CAS.
+    m=cleanManifest(prior);
   }
   const saved=await bucket.put(ch+'/latest.json',JSON.stringify(m),{onlyIf:current?{etagMatches:current.etag}:createOnly(),
     httpMetadata:{contentType:'application/json',cacheControl:'no-store'}});
@@ -225,7 +284,7 @@ export function handler(config,auth=authorize) {
           signingInitialized:!!await bucket.head(signingKey('control')),
           backupInitialized:!!await env.SIGNING_BACKUP.head(signingKey('control'))});
       }
-      const path=/^\/internal\/v1\/(control)\/(signing|releases\/(\d+)\/(apk|promote))$/.exec(url.pathname);
+      const path=/^\/internal\/v1\/(control)\/(signing|releases\/(\d+)\/(apk|promote|state))$/.exec(url.pathname);
       if(!path) return error(404,'not_found');
       const claims=await auth(req,undefined,undefined,{policy,loadSnapshot:()=>readJwksSnapshot(bucket)});
       if(!claimsAllowed(claims,policy)) return error(401,'unauthorized');
@@ -247,10 +306,13 @@ export function handler(config,auth=authorize) {
       const v=Number(ver);
       if(!validCode(v)||String(v)!==ver) return error(400,'invalid_version');
       if(!canPublish(env,claims,policy)) return error(403,'publish_disabled');
-      if(action==='apk' && req.method==='PUT') return await stage(req,bucket,ch,v,policy);
+      if(action==='state' && req.method==='GET') return await releaseState(req,bucket,ch,v,claims,policy);
+      if(action==='apk' && req.method==='PUT') return await stage(req,bucket,ch,v,claims,policy);
       if(action==='apk' && req.method==='GET') {
         const key=apkKey(ch,v),head=await bucket.head(key);
-        return head?await download(req,bucket,key,head):error(404,'not_staged');
+        if(!head)return error(404,'not_staged');
+        if(!stageIdentity(head,claims,policy,candidateHash(req)))return error(409,'immutable_apk');
+        return await download(req,bucket,key,head);
       }
       if(action==='promote' && req.method==='POST') return await promote(req,bucket,env,ch,v,claims,policy);
       return error(405,'method_not_allowed');
