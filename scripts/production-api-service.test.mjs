@@ -3,40 +3,50 @@ import {test} from 'node:test';
 import {verifyInitialApiService} from './production-api-service.mjs';
 const expected={id:'cps_fixture',projectId:'proj_fixture',name:'fbmn-control',region:'ap-southeast-1'};
 const initial={...expected,latestDeploymentId:null,appEndpointDomain:null};
-test('initial SDK service accepts only nullish absent optional live fields',()=>{
+const domains=[null,undefined,'reserved.prisma.build','cps-fixture.ap-southeast-1.prisma.app','https://reserved.prisma.build','https://reserved.prisma.app/'];
+const invalidDomains=['secret-fixture','',false,0,{},[],'https://evil.example','reserved.prisma.app.evil.example','https://reserved.prisma.app@evil.example','http://reserved.prisma.app','https://reserved.prisma.app:444','https://reserved.prisma.app/path','https://reserved.prisma.app?token=secret-fixture','https://reserved.prisma.app#secret-fixture','https://reserved.prisma.app\\evil.example',' reserved.prisma.app','prisma.app','-bad.prisma.app','bad-.prisma.app'];
+test('no live deployment accepts absent or safely assigned provider hostname',()=>{
   for(const latestDeploymentId of [null,undefined]){
-    for(const appEndpointDomain of [null,undefined]){
+    for(const appEndpointDomain of domains){
       assert.doesNotThrow(()=>verifyInitialApiService({...initial,latestDeploymentId,appEndpointDomain},expected));
     }
   }
   assert.doesNotThrow(()=>verifyInitialApiService({...expected},expected));
 });
-test('existing live state and malformed optional values always refuse',()=>{
-  for(const field of ['latestDeploymentId','appEndpointDomain']){
-    for(const value of ['cpv_live','live.prisma.app','',false,0,{},[]]){
-      assert.throws(()=>verifyInitialApiService({...initial,[field]:value},expected),/unexpected_live_version/);
+test('observed production case reproduces the old false live-version rejection',()=>{
+  const observed={...initial,appEndpointDomain:'reserved.prisma.build'};
+  assert.equal(observed.latestDeploymentId==null&&observed.appEndpointDomain==null,false);
+  assert.doesNotThrow(()=>verifyInitialApiService(observed,expected));
+});
+test('any actual live ID or malformed live state is refused regardless of domain',()=>{
+  for(const appEndpointDomain of domains){
+    for(const latestDeploymentId of ['cpv_live','',false,0,{},[]]){
+      assert.throws(()=>verifyInitialApiService({...initial,latestDeploymentId,appEndpointDomain},expected),/unexpected_live_version/);
     }
   }
 });
-test('service identity checks stay exact and return only fixed diagnostics',()=>{
+test('assigned hostname must remain within the existing provider-origin boundary',()=>{
+  for(const appEndpointDomain of invalidDomains){
+    assert.throws(()=>verifyInitialApiService({...initial,appEndpointDomain},expected),/deployment_origin_invalid/);
+  }
+});
+test('service identity checks remain exact with fixed diagnostics',()=>{
   for(const [field,code] of [['id','service_id_mismatch'],['projectId','service_project_mismatch'],['name','service_name_mismatch'],['region','service_region_mismatch']]){
     for(const value of [undefined,null,'other-target','secret-fixture']){
       assert.throws(()=>verifyInitialApiService({...initial,[field]:value},expected),error=>error.message===code);
     }
   }
-  for(const value of [null,undefined,{},false]){
-    assert.throws(()=>verifyInitialApiService(value,expected),/service_id_mismatch/);
-  }
+  for(const value of [null,undefined,{},false])assert.throws(()=>verifyInitialApiService(value,expected),/service_id_mismatch/);
 });
-test('live readback diagnostics contain only fixed field-state labels',()=>{
+test('live-state diagnostics expose classifications only, never domain values',()=>{
   const lines=[],saved=console.info;
   console.info=line=>lines.push(line);
   try{
-    for(const [value,label] of [[null,'null'],[undefined,'omitted'],['secret-fixture','present'],['','empty'],[false,'invalid'],[{token:'secret-fixture'},'invalid']]){
-      try{verifyInitialApiService({...initial,appEndpointDomain:value},expected);}catch(error){assert.equal(error.message,'unexpected_live_version');}
+    for(const [value,label] of [[null,'null'],[undefined,'omitted'],['secret-fixture','present'],['reserved.prisma.app','present'],['','empty'],[false,'invalid'],[{token:'secret-fixture'},'invalid']]){
+      try{verifyInitialApiService({...initial,appEndpointDomain:value},expected);}catch(error){assert.equal(error.message,'deployment_origin_invalid');}
       assert.equal(lines.at(-1),'FBMN SDK live-state: '+JSON.stringify({latestDeploymentId:'null',appEndpointDomain:label}));
     }
-    assert.equal(lines.length,6);
-    assert.ok(lines.every(line=>!line.includes('secret-fixture')));
+    assert.equal(lines.length,7);
+    assert.ok(lines.every(line=>!line.includes('secret-fixture')&&!line.includes('reserved.prisma.app')));
   }finally{console.info=saved;}
 });
