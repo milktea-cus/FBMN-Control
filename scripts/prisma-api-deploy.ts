@@ -1,5 +1,5 @@
 // Deploy the actual API into the same existing production service, never
-// reinitialize Turso. First live origin only: current policy stays locked.
+// reinitialize Turso. Update the known live auth-only predecessor; business stays locked.
 import {ComputeClient,PreBuilt} from '@prisma/compute-sdk';
 import {createManagementApiClient} from '@prisma/management-api-sdk';
 import {readFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
@@ -95,7 +95,7 @@ async function main(env:NodeJS.ProcessEnv){
    need(versions.value.filter(v=>v.id===baseline.id&&v.status==='stopped').length===1&&
      versions.value.filter(v=>v.id===predecessor.id&&v.status!=='stopped').length===1&&
      versions.value.every(v=>v.id===predecessor.id||v.status==='stopped'),'unexpected_version_history');
-   await checkApi(predecessor.origin,{...plan,sourceSha:predecessor.sourceSha});
+   await checkApi(predecessor.origin,{...plan,sourceSha:predecessor.sourceSha},predecessor.authEnabled);
   }else need(versions.value.length===1&&versions.value[0].id===baseline.id&&versions.value[0].status==='stopped','unexpected_version_history');
   await verifyMainCi(env,name);
   console.log('FBMN production API deployment requested for '+pin.serviceId);
