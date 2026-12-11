@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'account_setup.dart';
 import 'control_api.dart';
 import 'registry_pages.dart';
 import 'ui.dart';
@@ -66,6 +67,11 @@ class _SignInPageState extends State<SignInPage>{
     catch(e){if(mounted)setState(()=>error=failureMessage(e));}
     finally{if(mounted)setState(()=>busy=false);}
   }
+  void accountSetup(bool resetPassword){
+    password.clear();
+    Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>AccountSetupPage(
+      client:widget.session.api,resetPassword:resetPassword,initialEmail:address.text)));
+  }
   @override void dispose(){address.dispose();password.dispose();super.dispose();}
   @override Widget build(BuildContext context)=>Scaffold(body:SafeArea(child:Center(child:SingleChildScrollView(
     padding:const EdgeInsets.all(24),child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),child:Column(children:[
@@ -78,6 +84,8 @@ class _SignInPageState extends State<SignInPage>{
           onSubmitted:(_)=>login(),decoration:InputDecoration(labelText:'Mật khẩu',suffixIcon:IconButton(onPressed:()=>setState(()=>hidden=!hidden),icon:Icon(hidden?Icons.visibility:Icons.visibility_off)))),
         if(error!=null)Padding(padding:const EdgeInsets.only(top:12),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
         const SizedBox(height:20),FilledButton(onPressed:busy?null:login,child:Text(busy?'Đang xác thực…':'Đăng nhập')),
+        TextButton(onPressed:busy?null:()=>accountSetup(false),child:const Text('Xác minh email')),
+        TextButton(onPressed:busy?null:()=>accountSetup(true),child:const Text('Đặt / quên mật khẩu')),
         const SizedBox(height:8),const Text('Chỉ tài khoản được cấp quyền. Không đăng ký công khai.',textAlign:TextAlign.center),
       ]))),const SizedBox(height:16),TextButton.icon(onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const UpdatePage())),icon:const Icon(Icons.system_update),label:const Text('Kiểm tra cập nhật')),
     ]))))));

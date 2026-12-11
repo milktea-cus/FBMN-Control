@@ -2,6 +2,9 @@ import {Fault,denied,invalid,object,exact,subject,email,string,checkedOrigin} fr
 import {limitedJson,Limiter} from "./http";
 import type {Actor} from "./registry";
 
+export type AccountAction = "request-verification" | "verify-email" | "request-password-reset" | "reset-password";
+type AuthPath = "/sign-in/email" | "/sign-out" | "/email-otp/send-verification-otp" | "/email-otp/verify-email" | "/email-otp/request-password-reset" | "/email-otp/reset-password";
+
 export class AdminAuth {
   private readonly allowed:Map<string,string>;
   constructor(readonly provider:string,readonly origin:string,raw:unknown,readonly transport:typeof fetch=fetch){
@@ -13,7 +16,7 @@ export class AdminAuth {
       if(this.allowed.has(id)||[...this.allowed.values()].includes(address))throw invalid();this.allowed.set(id,address);}
   }
   private validToken(value:string){return value.length>0&&value.length<=2048&&/^[A-Za-z0-9._~%+=/-]+$/.test(value);}
-  private async authAction(path:"/sign-in/email"|"/sign-out",body:Record<string,unknown>,token?:string){
+  private async authAction(path:AuthPath,body:Record<string,unknown>,token?:string){
     try{return await this.transport(this.provider+path,{
       method:"POST",headers:{Origin:this.origin,Accept:"application/json","Content-Type":"application/json",
         ...(token?{Cookie:"__Secure-neon-auth.session_token="+token}:{})},
@@ -21,11 +24,45 @@ export class AdminAuth {
     }catch{throw new Fault(503,"auth_unavailable");}
   }
   private readonly loginLimits=new Limiter();
+  private readonly accountLimits=new Limiter();
+  async accountAction(action:AccountAction,raw:unknown){
+    const b=object(raw);
+    const send=action==="request-verification"||action==="request-password-reset";
+    if(!send&&action!=="verify-email"&&action!=="reset-password")throw invalid();
+    exact(b,send?["email"]:action==="verify-email"?["email","otp"]:["email","otp","password"]);
+    const address=email(b.email);
+    // Existing, explicitly provisioned accounts only. No signup, role grant,
+    // passwordless login, caller-selected provider or callback URL is exposed.
+    if(![...this.allowed.values()].includes(address))throw denied();
+    if(!send&&(typeof b.otp!=="string"||!/^\d{6}$/.test(b.otp)))throw invalid();
+    if(action==="reset-password"&&(typeof b.password!=="string"||b.password.length<8||b.password.length>128))throw invalid();
+    this.accountLimits.check((send?"send:":"confirm:")+address,send?3:10);
+    const path:AuthPath=action==="request-verification"?"/email-otp/send-verification-otp":
+      action==="verify-email"?"/email-otp/verify-email":
+      action==="request-password-reset"?"/email-otp/request-password-reset":"/email-otp/reset-password";
+    const payload:Record<string,unknown>={email:address};
+    if(action==="request-verification")payload.type="email-verification";
+    if(!send)payload.otp=b.otp;
+    if(action==="reset-password")payload.password=b.password;
+    const r=await this.authAction(path,payload);
+    if(!r.ok){
+      await r.body?.cancel();
+      if(r.status===429)throw new Fault(429,"rate_limited");
+      if(r.status>=500||r.status<400||r.status===404)throw new Fault(503,"auth_unavailable");
+      throw new Fault(400,"account_verification_failed");
+    }
+    try{
+      const result=object(await limitedJson(r));
+      if(result.success!==true&&result.status!==true)throw invalid();
+    }catch{throw new Fault(503,"auth_unavailable");}
+    // Never return provider cookies, tokens, user records, OTPs or passwords.
+    // Completing account setup is not a session and grants no application role.
+    return {ok:true};
+  }
   async signIn(raw:unknown){
     const b=object(raw);exact(b,["email","password"]);
     const address=email(b.email);
     if(typeof b.password!=="string"||b.password.length<1||b.password.length>256)throw invalid();
-    // No discovery or creation of Super Admin accounts through this endpoint.
     if(![...this.allowed.values()].includes(address))throw denied();
     this.loginLimits.check(address,10);
     const r=await this.authAction("/sign-in/email",{email:address,password:b.password});
@@ -41,8 +78,7 @@ export class AdminAuth {
     const expires=/;\s*Expires\s*=\s*([^;]+)/i.exec(c)?.[1];
     if(cookies.length!==1||!this.validToken(value)||/;\s*Max-Age\s*=\s*(?:0|-[0-9]+)\s*(?:;|$)/i.test(c)||
       (expires!==undefined&&(!Number.isFinite(Date.parse(expires))||Date.parse(expires)<=Date.now())))throw denied();
-    // The provider may return a challenge rather than a session. Never bypass
-    // MFA or email verification; only a fresh, allowlisted, verified session works.
+    // Only a fresh, allowlisted, verified session works; never bypass MFA.
     const actor=await this.verify(value,true);
     if(actor.email!==address)throw denied();
     return {sessionToken:value,actor};
