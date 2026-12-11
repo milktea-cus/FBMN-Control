@@ -15,7 +15,10 @@ export function repositoryProject(env,event,operation='inspect'){
   if(operation!=='inspect'&&(env.GITHUB_EVENT_NAME!=='issue_comment'||env.GITHUB_RUN_ATTEMPT!=='1'))throw Error('untrusted_context');
   if(env.GITHUB_EVENT_NAME==='issue_comment'){
     const e=event??JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
-    if(operation==='provision-platform'&&(e.issue?.number!==1||e.issue.pull_request))throw Error('untrusted_context');
+    // Control #1 is the already-merged bootstrap PR, not an ordinary issue.
+    // Only its closed discussion is a command surface; checkout/CI always use
+    // the current default-branch SHA, never this PR's historical or fork head.
+    if(operation==='provision-platform'&&(e.issue?.number!==1||e.issue.state!=='closed'||e.issue.pull_request?.url!=='https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1'))throw Error('untrusted_context');
     const prefix=operation==='provision-platform'?'/provision fbmn platform ':operation==='activate-auth'?'/deploy fbmn auth ':operation==='deploy-api'?'/deploy fbmn api ':operation==='reconcile-db'?'/turso reconcile ':operation==='bootstrap-db'?'/turso bootstrap ':operation==='prepare-service'?'/prepare fbmn api-service ':'/inspect fbmn providers ';
     if(operation!=='inspect'&&(!Number.isSafeInteger(e.issue?.number)||e.issue.number<1||
       (scope.project==='fbmn-order'&&(e.issue.number!==2||e.issue.state!=='open'||e.issue.pull_request))))throw Error('untrusted_context');
