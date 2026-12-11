@@ -28,3 +28,15 @@ test('service identity checks stay exact and return only fixed diagnostics',()=>
     assert.throws(()=>verifyInitialApiService(value,expected),/service_id_mismatch/);
   }
 });
+test('live readback diagnostics contain only fixed field-state labels',()=>{
+  const lines=[],saved=console.info;
+  console.info=line=>lines.push(line);
+  try{
+    for(const [value,label] of [[null,'null'],[undefined,'omitted'],['secret-fixture','present'],['','empty'],[false,'invalid'],[{token:'secret-fixture'},'invalid']]){
+      try{verifyInitialApiService({...initial,appEndpointDomain:value},expected);}catch(error){assert.equal(error.message,'unexpected_live_version');}
+      assert.equal(lines.at(-1),'FBMN SDK live-state: '+JSON.stringify({latestDeploymentId:'null',appEndpointDomain:label}));
+    }
+    assert.equal(lines.length,6);
+    assert.ok(lines.every(line=>!line.includes('secret-fixture')));
+  }finally{console.info=saved;}
+});
