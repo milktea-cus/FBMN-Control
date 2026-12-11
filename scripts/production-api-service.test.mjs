@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {verifyInitialApiService,verifyLiveApiService} from './production-api-service.mjs';
+import {verifyInitialApiService,verifyLiveApiService,previousControl} from './production-api-service.mjs';
 const expected={id:'cps_fixture',projectId:'proj_fixture',name:'fbmn-control',region:'ap-southeast-1'};
 const initial={...expected,latestDeploymentId:null,appEndpointDomain:null};
 const domains=[null,undefined,'reserved.prisma.build','cps-fixture.ap-southeast-1.prisma.app','https://reserved.prisma.build','https://reserved.prisma.app/'];
@@ -57,4 +57,13 @@ test('update requires exact predecessor id, service identity and canonical provi
  verifyLiveApiService(app,expected,live);
  for(const value of [{...app,latestDeploymentId:null},{...app,latestDeploymentId:'cpv_other'},{...app,appEndpointDomain:'other.prisma.build'},{...app,appEndpointDomain:'https://control.prisma.build/path'},{...app,id:'cps_other'}])
   assert.throws(()=>verifyLiveApiService(value,expected,live));
+});
+
+test('auth-only recovery update pins the actual observed live predecessor, not retired commissioning version',()=>{
+ assert.equal(previousControl.id,'cpv_rc8nfhdo25hdd7e4dgab0ghz');
+ assert.equal(previousControl.sourceSha,'c365700ec2c0104454d0bd6bf106b7317b2dd642');
+ assert.equal(previousControl.authEnabled,true);
+ const app={...initial,latestDeploymentId:previousControl.id,appEndpointDomain:previousControl.origin};
+ verifyLiveApiService(app,expected,previousControl);
+ assert.throws(()=>verifyLiveApiService({...app,latestDeploymentId:'cpv_z7mi83eh0a2z2v8thvd5m50v'},expected,previousControl),/unexpected_live_version/);
 });

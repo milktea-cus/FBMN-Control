@@ -29,4 +29,5 @@ export function verifyLiveApiService(service,expected,live){
     new URL(domain.startsWith('https://')?domain:'https://'+domain).origin===live.origin,'deployment_origin_invalid');
 }
 
-export const previousControl=Object.freeze({id:'cpv_z7mi83eh0a2z2v8thvd5m50v',origin:'https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build',sourceSha:'7dc931ed1b85cc0d41ea8d81ef41af1a85d0b8bb'});
+// Verified production auth-only receipt: run 48711592289, job 149736018292.
+export const previousControl=Object.freeze({id:'cpv_rc8nfhdo25hdd7e4dgab0ghz',origin:'https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build',sourceSha:'c365700ec2c0104454d0bd6bf106b7317b2dd642',authEnabled:true});
