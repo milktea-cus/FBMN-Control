@@ -20,6 +20,8 @@ class ControlFailure implements Exception {
   final String code;
   final int status;
   String get message => switch (code) {
+    'storage' => 'Không thể truy cập phiên đã lưu. Thử lại hoặc chủ động đăng xuất.',
+    'session_changed' => 'Phiên đã thay đổi. Vui lòng thử lại thao tác.',
     'not_configured' => 'Chưa cấu hình máy chủ FBMN Control.',
     'unauthorized' => 'Phiên không hợp lệ hoặc không có quyền Super Admin.',
     'reauth_required' => 'Cần đăng nhập lại. Chưa tự gửi lại thao tác.',
@@ -113,32 +115,110 @@ class HttpControlClient implements ControlClient {
   @override
   void close(){_closed=true;for(final http in _active){http.close(force:true);}_active.clear();}
 }
+abstract interface class ControlSessionStore {
+  Future<Json?> read();
+  Future<void> write(Json record);
+  Future<void> clear();
+}
+
 class ControlSession {
-  ControlSession(this.api);
+  ControlSession(this.api,{this.store,this.origin=''}) {
+    if(store!=null&&safeHttps(origin,originOnly:true)==null) {
+      // Debug builds have no production origin. Never save an unbound token.
+      throw const ControlFailure('not_configured');
+    }
+  }
   final ControlClient api;
-  String? _token;
+  final ControlSessionStore? store;
+  final String origin;
+  String? _token,_pendingToken;
   String? email,subject;
   DateTime? _signedAt;
   int _epoch=0;
+  bool storageClearRequired=false;
+  Future<void> _storage=Future<void>.value();
   bool get authenticated => _token!=null;
   bool get fresh => _signedAt!=null && DateTime.now().difference(_signedAt!)<const Duration(minutes:4);
+  bool _validToken(Object? value)=>value is String&&value.length<=2048&&RegExp(r'^[A-Za-z0-9._~%+=/-]+$').hasMatch(value);
+  bool _validActor(Object? id,Object? address)=>id is String&&id.isNotEmpty&&id.length<=200&&
+    address is String&&address.isNotEmpty&&address.length<=254;
+  Future<void> _persist(Future<void> Function() operation) {
+    final next=_storage.then((_) async {
+      try { await operation(); } on ControlFailure { rethrow; } catch (_) { throw const ControlFailure('storage'); }
+    });
+    _storage=next.then<void>((_) {},onError:(Object _,StackTrace _){});
+    return next;
+  }
+  Future<void> _discard() async {
+    clear();
+    storageClearRequired=true;
+    await _persist(() async { await store?.clear(); });
+    storageClearRequired=false;
+  }
+  /// Verify the stored credential with the existing authorized read endpoint.
+  /// Transient errors never erase the encrypted session. No cached privileges.
+  Future<void> restore() async {
+    final target=store;
+    if(storageClearRequired){await _discard();return;}
+    if(target==null)return;
+    final epoch=++_epoch;
+    _pendingToken=null;
+    await _storage;
+    Json? saved;
+    try { saved=await target.read(); } catch (_) { throw const ControlFailure('storage'); }
+    if(epoch!=_epoch||saved==null)return;
+    final token=saved['token'],id=saved['subject'],address=saved['email'];
+    if(saved['origin']!=origin||!_validToken(token)||!_validActor(id,address)) {
+      throw const ControlFailure('storage');
+    }
+    // Keep a validated saved credential solely for explicit revocation while offline.
+    _pendingToken=token as String;
+    try {
+      final reply=await api.post('list',{'query':'','offset':0,'filter':'ALL'},token:token);
+      if(epoch!=_epoch)return;
+      jsonRows(reply['instances']);
+      if(reply['total'] is! int)throw const ControlFailure('invalid_response');
+      _pendingToken=null;
+      _token=token;subject=id as String;email=address as String;
+      _signedAt=null; // Restoring is not fresh password authentication.
+    } on ControlFailure catch(e) {
+      if(epoch==_epoch&&e.status==401&&e.code=='unauthorized'){
+        await _discard();
+      }else if(epoch==_epoch){
+        rethrow;
+      }
+    }
+  }
   Future<void> signIn(String address,String password,{bool sameIdentity=false}) async {
+    if(storageClearRequired)throw const ControlFailure('storage');
     final epoch=++_epoch;
     final prior=_token;
     final priorSubject=subject,priorEmail=email;
     final result=await api.post('sign-in',{'email':address.trim().toLowerCase(),'password':password});
     final actor=jsonMap(result['actor']),next=result['sessionToken'];
-    if(next is! String||next.length>2048||!RegExp(r'^[A-Za-z0-9._~%+=/-]+$').hasMatch(next)||
-        actor['subject'] is! String||actor['email']!=address.trim().toLowerCase()) {
+    if(!_validToken(next)||!_validActor(actor['subject'],actor['email'])||actor['email']!=address.trim().toLowerCase()) {
       throw const ControlFailure('invalid_response');
     }
-    if(epoch!=_epoch || (sameIdentity&&(priorSubject!=actor['subject']||priorEmail!=actor['email']))) {
-      try { await api.post('sign-out',{},token:next); } catch (_) {}
-      throw const ControlFailure('unauthorized',401);
+    final token=next as String;
+    try {
+      if(epoch!=_epoch || (sameIdentity&&(priorSubject!=actor['subject']||priorEmail!=actor['email']))) {
+        throw const ControlFailure('unauthorized',401);
+      }
+      await _persist(() async {
+        if(epoch!=_epoch)throw const ControlFailure('session_changed');
+        await store?.write({'origin':origin,'token':token,'subject':actor['subject'],'email':actor['email']});
+      });
+      if(epoch!=_epoch)throw const ControlFailure('session_changed');
+      _pendingToken=null;
+      _token=token;subject=actor['subject'] as String;email=actor['email'] as String;
+      _signedAt=DateTime.now();
+    }catch(_){
+      if(token!=prior) {
+        try { await api.post('sign-out',{},token:token); } catch (_) {}
+      }
+      rethrow;
     }
-    _token=next;subject=actor['subject'] as String;email=actor['email'] as String;
-    _signedAt=DateTime.now();
-    if(prior!=null&&prior!=next){
+    if(prior!=null&&prior!=token){
       try{await api.post('sign-out',{},token:prior);}catch(_){}
     }
   }
@@ -147,17 +227,24 @@ class ControlSession {
     if(token==null)throw const ControlFailure('unauthorized',401);
     try {
       final result=await api.post(action,body,token:token);
-      if(epoch!=_epoch)throw const ControlFailure('unauthorized',401);
+      if(epoch!=_epoch)throw const ControlFailure('session_changed');
       return result;
     } on ControlFailure catch(e){
-      if(epoch==_epoch&&e.status==401)clear();
+      if(epoch==_epoch&&e.status==401&&e.code=='unauthorized')await _discard();
       if(epoch==_epoch&&e.code=='reauth_required')_signedAt=null;
       rethrow;
     }
   }
-  void clear(){_epoch++;_token=null;email=null;subject=null;_signedAt=null;}
+  // In-memory fence only: disposing an app is NOT a logout.
+  void clear(){_epoch++;_token=null;_pendingToken=null;email=null;subject=null;_signedAt=null;}
   Future<void> signOut()async{
-    final token=_token;clear();
-    if(token!=null)await api.post('sign-out',{},token:token);
+    final token=_token??_pendingToken;
+    Object? localError;
+    try{await _discard();}catch(e){localError=e;}
+    try{
+      if(token!=null)await api.post('sign-out',{},token:token);
+    }finally{
+      if(localError!=null)throw localError;
+    }
   }
 }

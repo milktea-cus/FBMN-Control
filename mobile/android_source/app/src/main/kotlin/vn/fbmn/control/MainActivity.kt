@@ -25,6 +25,7 @@ import java.util.UUID
 class UpdateProvider : FileProvider()
 class QrProvider : FileProvider()
 class MainActivity : FlutterActivity() {
+    private var sessionStorage: ControlSessionStorage? = null
     private var updater: NativeUpdater? = null
     private var exports: RegistryExport? = null
     private var utilities: MethodChannel? = null
@@ -32,6 +33,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        sessionStorage = ControlSessionStorage(this,MethodChannel(messenger,"vn.fbmn.control/session")).also { it.bind() }
         updater = NativeUpdater(this,MethodChannel(messenger,"vn.fbmn.control/update")).also { it.bind() }
         exports = RegistryExport(this,MethodChannel(messenger,"vn.fbmn.control/export")).also { it.bind() }
         utilities = MethodChannel(messenger,"vn.fbmn.control/tools").also { channel ->
@@ -115,6 +117,7 @@ class MainActivity : FlutterActivity() {
         }
     }
     override fun cleanUpFlutterEngine(flutterEngine:FlutterEngine) {
+        sessionStorage?.unbind()
         exports?.unbind()
         updater?.unbind()
         utilities?.setMethodCallHandler(null)
