@@ -69,6 +69,22 @@ export async function verifyExistingServices(projects,sdk){
  }
  return proofs;
 }
+// Never echo subprocess stderr, stdout, command arguments or provider URLs:
+// gh may include sensitive content there. Return only fixed phases/statuses.
+export function githubWriteDiagnostic(result,kind){
+ need(['secret','receipt'].includes(kind),'github_write_kind_invalid');
+ if(result?.status===0&&!result.error)return null;
+ const prefix='github_'+kind;
+ const system={ENOENT:'cli_missing',EACCES:'cli_not_executable',ETIMEDOUT:'cli_timeout',ENOBUFS:'cli_output_limit'};
+ if(Object.hasOwn(system,result?.error?.code??''))return prefix+'_'+system[result.error.code];
+ const stderr=typeof result?.stderr==='string'?result.stderr.slice(0,65536):'';
+ const phase=kind==='secret'&&stderr.includes('failed to fetch public key:')?'public_key':'write';
+ const status=/\bHTTP ([1-5][0-9]{2})\b/.exec(stderr);
+ if(status)return prefix+'_'+phase+'_http_'+status[1];
+ if(stderr.includes('failed to read from standard input:'))return prefix+'_stdin_failed';
+ if(result?.signal)return prefix+'_cli_interrupted';
+ return prefix+'_'+phase+'_failed';
+}
 export function selectDb(all,name,optional=false){
  need(Array.isArray(all)&&all.length<=1000&&['fbmn-order','fbmn-control','fbmn-relay'].includes(name),'invalid_inventory');
  const matches=all.filter(d=>d.Name?.toLowerCase()===name||d.Hostname===name+'-'+org+'.aws-ap-southeast-1.turso.io');
@@ -170,7 +186,7 @@ async function main(env){
    parseReceipts({[name]:value});const current=await readReceipt();need(JSON.stringify(current)===JSON.stringify(receipts),'role_receipt_changed');
    const next={...receipts,[name]:value},raw=JSON.stringify(next);
    const r=spawnSync('gh',['variable','set',receiptName,'--repo',repo,'--env',environment,'--body',raw],{cwd:dir,env:{...base,GH_TOKEN:gt,GH_HOST:'github.com'},encoding:'utf8',timeout:30000,maxBuffer:65536});
-   need(r.status===0,'github_receipt_write_failed');const after=await readReceipt();need(JSON.stringify(after)===raw,'github_receipt_readback_failed');receipts=after;
+   const failure=githubWriteDiagnostic(r,'receipt');need(failure===null,failure);const after=await readReceipt();need(JSON.stringify(after)===raw,'github_receipt_readback_failed');receipts=after;
   }
   const vars=(id,role='production')=>read(['project','env','list','--project',id,'--role',role,'--json'],'variables');
   const branchList=id=>read(['branch','list','--project',id,'--json'],'branches');
@@ -217,7 +233,7 @@ async function main(env){
   async function retain(k,value){
    need(durable.includes(k)&&!names.has(k),'secret_overwrite_refused');need(!(await listSecrets(gt)).has(k),'secret_overwrite_refused');
    const r=spawnSync('gh',['secret','set',k,'--repo',repo,'--env',environment],{cwd:dir,env:{...base,GH_TOKEN:gt,GH_HOST:'github.com'},input:value,encoding:'utf8',timeout:30000,maxBuffer:65536});
-   need(r.status===0,'github_secret_write_failed');need((await listSecrets(gt)).has(k),'github_secret_readback_failed');names.add(k);env[k]=value;
+   const failure=githubWriteDiagnostic(r,'secret');need(failure===null,failure);need((await listSecrets(gt)).has(k),'github_secret_readback_failed');names.add(k);env[k]=value;
   }
   for(const k of durable.filter(k=>k!=='FBMN_RELAY_DB_AUTH_TOKEN'))if(!names.has(k))await retain(k,fresh());
   let db=relayDb;
