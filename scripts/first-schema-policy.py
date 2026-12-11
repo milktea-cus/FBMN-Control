@@ -38,16 +38,116 @@ def strict_json(raw):
     require(isinstance(raw, str) and 0 < len(raw) <= 48000, "invalid_policy_size")
     return json.loads(raw, object_pairs_hook=unique)
 
+class PolicyDiagnostic(ValueError):
+    """Only fixed labels, trusted expected field names, and numeric status."""
+
+
+def api_label(path):
+    if path.endswith("/variables/FBMN_RELEASE_POLICY"):
+        return "environment_variable"
+    if "/deployment-branch-policies?" in path:
+        return "environment_branch_rules"
+    if path.endswith("/environments/" + ENVIRONMENT):
+        return "environment"
+    if path.endswith("/permission"):
+        return "owner_permission"
+    if "/actions/runs" in path:
+        return "ci_readback"
+    if "/commits/" in path or "/pulls/" in path:
+        return "reviewed_pr"
+    if "/branches/" in path or "/git/ref/" in path:
+        return "main_ref"
+    if "/issues/" in path:
+        return "release_issue"
+    return "repository"
+
+
 def github(path):
     child = dict(os.environ)
     token = child.pop("FBMN_POLICY_READ_TOKEN", "")
     expected = "repos/" + os.environ["GITHUB_REPOSITORY"] + "/environments/" + ENVIRONMENT + "/variables/FBMN_RELEASE_POLICY"
     if path == expected:
-        require(token, "policy_read_credential_missing")
+        if not token:
+            raise PolicyDiagnostic("environment_variable: policy_read_credential_missing")
         child["GH_TOKEN"] = token
-    result = subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET", path],
-                            env=child, capture_output=True, text=True, check=True, timeout=30)
-    return json.loads(result.stdout)
+    label = api_label(path)
+    try:
+        result = subprocess.run(["gh", "api", "--hostname", "github.com", "--method", "GET", path],
+                                env=child, capture_output=True, text=True, check=True, timeout=30)
+    except subprocess.CalledProcessError as error:
+        # gh's stderr may contain provider data. Extract only the HTTP status.
+        status = re.search(r"\(HTTP ([1-5][0-9]{2})\)", error.stderr or "")
+        raise PolicyDiagnostic(label + ": HTTP " + (status[1] if status else "unknown")) from None
+    except subprocess.TimeoutExpired:
+        raise PolicyDiagnostic(label + ": timeout") from None
+    except OSError:
+        raise PolicyDiagnostic(label + ": cli_unavailable") from None
+    try:
+        value = json.loads(result.stdout)
+    except ValueError:
+        raise PolicyDiagnostic(label + ": invalid_api_json") from None
+    print("FBMN policy read: " + label + " OK", flush=True)
+    return value
+
+
+def mismatch_fields(expected, actual, prefix):
+    """Return only names from the reviewed expected schema, never input values."""
+    if not isinstance(expected, dict) or not isinstance(actual, dict):
+        return [prefix]
+    differences = []
+    if set(actual) - set(expected):
+        differences.append(prefix + " (extra keys)")
+    for key, value in expected.items():
+        name = prefix + "." + key
+        if key not in actual:
+            differences.append(name + " (missing)")
+        elif actual[key] != value or type(actual[key]) is not type(value):
+            differences.extend(mismatch_fields(value, actual[key], name))
+    return differences
+
+
+def require_match(expected, actual, prefix):
+    if actual != expected:
+        fields = mismatch_fields(expected, actual, prefix)
+        raise PolicyDiagnostic("mismatch: " + ", ".join(fields[:12]))
+
+
+# Order reuses the existing release verifier; translate only its known
+# constant errors. Unexpected exception text may contain input and is hidden.
+SAFE_ERRORS = {
+    "untrusted_context", "locked_manifest_mismatch", "protected_environment_mismatch",
+    "protected_main_policy_mismatch", "protected_policy_missing", "protected_policy_mismatch",
+    "protected_target_mismatch", "protected_provider_inventory_mismatch",
+    "actual_repository_mismatch", "release_actor_mismatch", "main_advanced",
+    "duplicate_policy_key", "invalid_policy_size",
+    "main-only protected environment", "exact main deployment branch policy",
+    "environment-scoped release policy", "protected environment identity",
+    "duplicate protected policy key", "protected policy size",
+    "protected release policy", "actor login", "actual repository identity",
+    "current authorized human release actor access", "current release issue",
+    "main advanced", "main advanced during preflight", "exact merged PR required",
+    "merged PR identity", "CI revision", "exact repository CI not green",
+    "incomplete CI jobs", "CI job identity", "CI job failure", "CI scope/aggregate failed",
+    "ambiguous Android aggregate", "ambiguous Admin CI jobs", "Admin CI package",
+    "Exact reviewed CI run not found",
+}
+
+
+def safe_error(error):
+    if isinstance(error, PolicyDiagnostic):
+        return str(error)
+    if isinstance(error, json.JSONDecodeError):
+        return "invalid_json"
+    if isinstance(error, ValueError):
+        message = str(error)
+        # Order's manifest.require prefixes its constant validation labels.
+        # Strip only that exact prefix, then apply the same fixed allowlist.
+        prefix = "Invalid or untrusted instance field: "
+        if message.startswith(prefix):
+            message = message[len(prefix):]
+        if message in SAFE_ERRORS:
+            return message
+    return "invalid_response_or_policy_shape"
 
 def policy_target(repo_name, spec, root):
     repository = {"fullName": repo_name, "id": spec["id"], "ownerId": OWNER,
@@ -122,12 +222,13 @@ def verify(env, event, root, get=github):
                 and type(trusted["schemaVersion"]) is int and trusted["schemaVersion"] == 1
                 and type(trusted["environmentId"]) is int and trusted["environmentId"] == protected["id"],
                 "protected_policy_mismatch")
-    require(trusted.get("target") == target and trusted["target"]["productionEnabled"] is False,
-            "protected_target_mismatch")
+    require_match(target, trusted.get("target"), "target")
+    require(trusted["target"]["productionEnabled"] is False, "protected_target_mismatch")
     observed = trusted.get("inventory")
     required = expected_inventory(spec)
-    require(isinstance(observed, dict) and all(observed.get(k) == v for k, v in required.items()),
-            "protected_provider_inventory_mismatch")
+    require(isinstance(observed, dict), "protected_provider_inventory_mismatch")
+    for key, expected in required.items():
+        require_match(expected, observed.get(key), "inventory." + key)
     if spec["instance"] == "fbmn-order":
         # Full release policy fields may exist, but no unrelated origin, signing
         # or release flag can authorize this narrow first-schema command.
@@ -153,8 +254,8 @@ def main():
         # Non-secret proof; the SDK verifies this exact operation again before OIDC.
         Path(os.environ["RUNNER_TEMP"], "fbmn-first-schema-policy.json").write_text(json.dumps(result))
         print("FBMN protected first-schema policy verified; business release remains locked")
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
-        raise SystemExit("FBMN first-schema denied: protected policy, owner, or reviewed main not verified") from None
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+        raise SystemExit("FBMN first-schema denied: " + safe_error(error)) from None
 
 if __name__ == "__main__":
     main()

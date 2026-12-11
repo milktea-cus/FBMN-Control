@@ -2,8 +2,12 @@ import copy
 import importlib.util
 import json
 import unittest
+from unittest.mock import patch
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from contextlib import redirect_stdout
+from io import StringIO
 
 SCRIPT = Path(__file__).with_name("first-schema-policy.py")
 spec = importlib.util.spec_from_file_location("first_schema_policy", SCRIPT)
@@ -77,6 +81,45 @@ class BootstrapPolicyTests(unittest.TestCase):
         self.branch = "*"
         with self.assertRaises(ValueError):
             self.verify()
+
+    def test_safe_diagnostics_do_not_echo_policy_values(self):
+        self.protected["target"]["backend"]["prismaServiceId"] = "private-input-fixture"
+        with self.assertRaises(policy.PolicyDiagnostic) as cm:
+            self.verify()
+        self.assertEqual(policy.safe_error(cm.exception), "mismatch: target.backend.prismaServiceId")
+        self.assertNotIn("private-input-fixture", policy.safe_error(cm.exception))
+        self.assertEqual(policy.safe_error(ValueError("private-input-fixture")), "invalid_response_or_policy_shape")
+
+    def test_api_failure_names_endpoint_and_http_status_without_stderr(self):
+        path = "repos/" + self.repo + "/environments/fbmn-instance-production/variables/FBMN_RELEASE_POLICY"
+        for status in (401, 403, 404, 429, 500, 503):
+            err = subprocess.CalledProcessError(1, ["gh"], stderr="gh: private-input-fixture (HTTP " + str(status) + ")")
+            with self.subTest(status=status), patch.dict("os.environ", {"GITHUB_REPOSITORY": self.repo,
+                                       "FBMN_POLICY_READ_TOKEN": "fixture-token"}):
+                with patch.object(policy.subprocess, "run", side_effect=err):
+                    with self.assertRaises(policy.PolicyDiagnostic) as cm:
+                        policy.github(path)
+            self.assertEqual(policy.safe_error(cm.exception), "environment_variable: HTTP " + str(status))
+            self.assertNotIn("private-input-fixture", policy.safe_error(cm.exception))
+
+    def test_prefixed_order_validation_labels_remain_specific_and_allowlisted(self):
+        prefix = "Invalid or untrusted instance field: "
+        for label in ("main-only protected environment", "protected environment identity",
+                      "exact main deployment branch policy"):
+            self.assertEqual(policy.safe_error(ValueError(prefix + label)), label)
+        self.assertEqual(policy.safe_error(ValueError(prefix + "private-input-fixture")),
+                         "invalid_response_or_policy_shape")
+
+    def test_success_diagnostics_do_not_print_environment_values(self):
+        path = "repos/" + self.repo + "/environments/fbmn-instance-production"
+        output = StringIO()
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": self.repo}), \
+                patch.object(policy.subprocess, "run") as run, redirect_stdout(output):
+            run.return_value.stdout = json.dumps({"id": 30347892213, "value": "private-input-fixture"})
+            result = policy.github(path)
+        self.assertEqual(result["id"], 30347892213)
+        self.assertEqual(output.getvalue(), "FBMN policy read: environment OK\n")
+        self.assertNotIn("private-input-fixture", output.getvalue())
 
 if __name__ == "__main__":
     unittest.main()
