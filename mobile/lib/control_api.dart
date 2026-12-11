@@ -28,6 +28,7 @@ class ControlFailure implements Exception {
     'invalid_request' => 'Thông tin không hợp lệ. Kiểm tra các trường đã nhập.',
     'not_found' => 'Không tìm thấy hồ sơ.',
     'auth_unavailable' => 'Dịch vụ xác thực chưa khả dụng.',
+    'account_verification_failed' => 'Chưa xác nhận được mã hoặc thay đổi tài khoản. Kiểm tra mã và thử lại; chưa tự gửi lại yêu cầu.',
     'invalid_response' => 'Phản hồi không hợp lệ.',
     'onboarding_metadata_missing' => 'Hồ sơ còn thiếu Prisma workspace, loại chủ repo hoặc ID người phát hành.',
     'export_too_large' => 'Bản xuất quá lớn. Hãy xuất riêng từng NPP; dữ liệu chưa bị cắt bớt.',
@@ -66,7 +67,7 @@ class HttpControlClient implements ControlClient {
   final Uri? _origin;
   final Set<HttpClient> _active = {};
   bool _closed=false;
-  static const _actions = {'sign-in','sign-out','list','detail','create','pair','attest-initial-owner','command','route','export','onboarding'};
+  static const _actions = {'sign-in','sign-out','request-verification','verify-email','request-password-reset','reset-password','list','detail','create','pair','attest-initial-owner','command','route','export','onboarding'};
   @override
   Future<Json> post(String action, Json body, {String? token}) async {
     final origin = _origin;

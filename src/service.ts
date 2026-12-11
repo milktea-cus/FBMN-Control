@@ -1,9 +1,10 @@
 import {Registry} from "./registry";
 import {Connector} from "./connector";
-import {AdminAuth} from "./admin-auth";
+import {AdminAuth,type AccountAction} from "./admin-auth";
 import {RegistryOperations,linked} from "./registry-operations";
 import {server,limitedJson,Limiter} from "./http";
 import {Fault,object,exact,instanceId,integer,string,secret,digest,matches,denied,missing,invalid,checkedOrigin,publicLogo} from "./validation";
+const accountActions:readonly AccountAction[]=["request-verification","verify-email","request-password-reset","reset-password"];
 export function controlService(registry:Registry,connector:Connector,admin:AdminAuth,resolverSecret:string){
   const hash=digest(secret(resolverSecret));
   const loginLimit=new Limiter();
@@ -18,6 +19,12 @@ export function controlService(registry:Registry,connector:Connector,admin:Admin
       if(!bearer||!matches(bearer,hash))throw denied();return registry.resolve(body);
     }
     if(!path.startsWith("/admin/v1/"))throw missing();
+    const accountAction=accountActions.find(action=>path==="/admin/v1/"+action);
+    if(accountAction){
+      if(bearer!==undefined)throw denied();
+      loginLimit.check(req.socket.remoteAddress??"unknown",60);
+      return admin.accountAction(accountAction,body);
+    }
     if(path==="/admin/v1/sign-in"){
       if(bearer!==undefined)throw denied();
       loginLimit.check(req.socket.remoteAddress??"unknown",60);
