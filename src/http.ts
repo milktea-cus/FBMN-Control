@@ -42,6 +42,9 @@ export class Limiter {
 type PublicGet={contentType:string;body:string};
 export function server(handler:Handler,limit=240,publicGet?:(path:string)=>PublicGet|undefined){
   const limiter=new Limiter();
+  // Separate bounded maps as well as quotas: a public GET flood must not
+  // consume native lookup slots or exhaust their address bucket capacity.
+  const publicLimiter=new Limiter();
   const result=createServer(async(req,res)=>{
     const send=(status:number,value:unknown)=>{
       if(res.destroyed||res.writableEnded)return;
@@ -54,7 +57,7 @@ export function server(handler:Handler,limit=240,publicGet?:(path:string)=>Publi
       // exception. No browser request can reach the native JSON handler.
       const page=req.method==="GET"?publicGet?.(req.url??""):undefined;
       if(page){
-        limiter.check(req.socket.remoteAddress??"unknown",limit);
+        publicLimiter.check(req.socket.remoteAddress??"unknown",limit);
         res.writeHead(200,{"Content-Type":page.contentType,"Cache-Control":"no-store",
           "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
           "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});

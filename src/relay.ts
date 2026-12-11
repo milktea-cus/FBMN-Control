@@ -164,13 +164,18 @@ export class Relay{
   }
   async drainOnce(){
     const now=this.clock();
+    // A rolling deployment may briefly run old and new NPP scope sets against
+    // the same durable queue. Only claim/expire jobs within this worker's scope.
+    // Bind all instance IDs (the constructor guarantees 1..1000 unique scopes).
+    const scopes=[...this.scopes.keys()];
+    const owned="instance_id IN ("+scopes.map(()=>"?").join(",")+")";
     const job=await this.tx(async tx=>{
-      await tx.execute({sql:"UPDATE relay_delivery SET state='CANCELED' WHERE expires_at<=? AND state IN ('PENDING','SENDING')",args:[now]});
-      const row=(await tx.execute({sql:"SELECT * FROM relay_delivery WHERE state IN ('PENDING','SENDING') AND lease_until<=? AND expires_at>? ORDER BY expires_at LIMIT 1",args:[now,now]})).rows[0];
+      await tx.execute({sql:"UPDATE relay_delivery SET state='CANCELED' WHERE expires_at<=? AND state IN ('PENDING','SENDING') AND "+owned,args:[now,...scopes]});
+      const row=(await tx.execute({sql:"SELECT * FROM relay_delivery WHERE state IN ('PENDING','SENDING') AND lease_until<=? AND expires_at>? AND "+owned+" ORDER BY expires_at LIMIT 1",args:[now,now,...scopes]})).rows[0];
       if(!row)return null;
       const reg=(await tx.execute({sql:"SELECT * FROM relay_registration WHERE installation_id=? AND instance_id=? AND user_hash=? AND revision=? AND active=1",
         args:[String(row.installation_id),String(row.instance_id),String(row.user_hash),Number(row.revision)]})).rows[0];
-      if(!reg||!reg.token_box||!this.scopes.has(String(row.instance_id))||Number(row.attempts)>=4){
+      if(!reg||!reg.token_box||Number(row.attempts)>=4){
         await tx.execute({sql:"UPDATE relay_delivery SET state='CANCELED' WHERE instance_id=? AND delivery_id=?",args:[String(row.instance_id),String(row.delivery_id)]});
         return null;
       }

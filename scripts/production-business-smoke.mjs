@@ -88,6 +88,17 @@ try{
  assert.deepEqual(association[0].target,{namespace:'android_app',package_name:'vn.fbmn.order',sha256_cert_fingerprints:[Array(32).fill('AB').join(':')]});
  assert.equal((await post(publicBase,'/api/v1/resolve',{code:record.route.code,protocolVersion:1})).status,404);
  assert.equal((await post(publicBase,'/admin/v1/list',{query:'',offset:0})).status,404);
+ // Exhaust public invitation quota on the same connection address without
+ // consuming native lookup capacity (including shared NAT/ingress).
+ let throttled=false;
+ for(let i=0;i<61;i++){
+  const flooded=await fetch(publicBase+'/npp/'+record.route.code,{headers:{'Sec-Fetch-Site':'cross-site'}});
+  assert.ok([200,429].includes(flooded.status));throttled ||= flooded.status===429;
+  await flooded.arrayBuffer();
+ }
+ assert.equal(throttled,true);
+ const native=await post(publicBase,'/api/v1/resolve',{code:record.route.code,protocolVersion:1});
+ assert.equal(native.status,404);await native.arrayBuffer();
  await close(resolver);resolver=undefined;
  await close(server);server=undefined;await db.$disconnect();db=undefined;
  // The same startup check must accept the populated registry, without
