@@ -17,3 +17,16 @@ export function verifyInitialApiService(service,expected){
   // arbitrary origins, credentials, ports, paths, queries and malformed values.
   need(providerDomain(service.appEndpointDomain),'deployment_origin_invalid');
 }
+
+export function verifyLiveApiService(service,expected,live){
+  need(service?.id===expected.id,'service_id_mismatch');
+  need(service?.projectId===expected.projectId,'service_project_mismatch');
+  need(service?.name===expected.name,'service_name_mismatch');
+  need(service?.region===expected.region,'service_region_mismatch');
+  need(typeof live?.id==='string'&&/^cpv_[a-z0-9]+$/.test(live.id)&&service.latestDeploymentId===live.id,'unexpected_live_version');
+  const domain=service.appEndpointDomain;
+  need(typeof domain==='string'&&providerDomain(domain)&&
+    new URL(domain.startsWith('https://')?domain:'https://'+domain).origin===live.origin,'deployment_origin_invalid');
+}
+
+export const previousControl=Object.freeze({id:'cpv_z7mi83eh0a2z2v8thvd5m50v',origin:'https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build',sourceSha:'7dc931ed1b85cc0d41ea8d81ef41af1a85d0b8bb'});

@@ -62,3 +62,13 @@ test('exact main and every required CI must be successful',async()=>{
   await assert.rejects(()=>verifyMainCi(env,name,request(runs.slice(0,1))),/main_ci_not_green/);
   await assert.rejects(()=>verifyMainCi(env,name,request([...runs,{...runs[0],id:3,conclusion:'failure'}])),/main_ci_not_green/);
 });
+
+test('auth update accepts only exact previously live Control version and origin',async()=>{
+ const live={id:'cpv_fixture',origin:'https://control.prisma.build'};
+ const current={...service,liveVersionId:live.id,liveUrl:live.origin};
+ assert.equal((await prepare(name,harness({initial:[current]}).read,live)).service.id,service.id);
+ for(const row of [service,{...current,liveVersionId:'cpv_other'},{...current,liveUrl:'https://other.prisma.build'}]){
+   await assert.rejects(()=>prepare(name,harness({initial:[row]}).read,live));
+ }
+ await assert.rejects(()=>prepare(name,harness({initial:[current],after:[service]}).read,live));
+});

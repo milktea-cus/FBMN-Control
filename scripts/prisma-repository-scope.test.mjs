@@ -41,3 +41,14 @@ test('the existing exact owner comment trigger works independently in both repos
     assert.throws(()=>repositoryProject(context,{...event,sender:{id:301684921,type:'Bot'}}),/untrusted_context/);
   }
 });
+
+test('auth activation is exact owner main comment and Control only',()=>{
+ const ctx={...env,GITHUB_EVENT_NAME:'issue_comment',GITHUB_RUN_ATTEMPT:'1'};
+ const user={id:301684921,type:'User'};
+ const e={action:'created',repository:{id:1489891113,full_name:ctx.GITHUB_REPOSITORY,default_branch:'main'},issue:{number:19},sender:user,comment:{user,body:'/deploy fbmn auth '+ctx.GITHUB_SHA}};
+ assert.equal(repositoryProject(ctx,e,'activate-auth'),'fbmn-control');
+ assert.throws(()=>repositoryProject(ctx,e,'deploy-api'));
+ const order={...orderEnv,GITHUB_EVENT_NAME:'issue_comment',GITHUB_RUN_ATTEMPT:'1'};
+ assert.throws(()=>repositoryProject(order,{...e,repository:{id:1487165614,full_name:order.GITHUB_REPOSITORY,default_branch:'main'},issue:{number:2,state:'open'}},'activate-auth'));
+ assert.throws(()=>repositoryProject(ctx,{...e,comment:{...e.comment,body:e.comment.body+' extra'}},'activate-auth'));
+});

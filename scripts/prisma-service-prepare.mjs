@@ -24,28 +24,31 @@ export function verifyBranch(raw,name){
   const pin=pinFor(name),branches=rows(raw,'branches'),matches=branches.filter(b=>b?.name==='main');
   require(matches.length===1&&matches[0].id===pin.branchId&&matches[0].role==='production','production_branch_mismatch');
 }
-export function serviceRecord(service,name){
+export function serviceRecord(service,name,live=null){
   const pin=pinFor(name);
   require(service&&service.name===name,'service_name_mismatch');
   // Real Prisma Compute IDs use cps_, not the svc_ placeholders in CLI tests.
   require(service.id===pin.serviceId,'service_id_mismatch');
   require(service.region===region,'service_region_mismatch');
-  require(service.liveVersionId===null&&service.liveUrl===null,'service_live_or_unknown');
+  if(live){
+    require(name==='fbmn-control'&&service.liveVersionId===live.id&&
+      (service.liveUrl===live.origin||service.liveUrl===live.origin+'/'),'service_live_or_unknown');
+  }else require(service.liveVersionId===null&&service.liveUrl===null,'service_live_or_unknown');
   return {id:service.id,name,region};
 }
-export function existingService(raw,name){
+export function existingService(raw,name,live=null){
   const services=rows(raw,'services');
   require(services.length===1,'service_inventory_conflict');
-  return serviceRecord(services[0],name);
+  return serviceRecord(services[0],name,live);
 }
-export async function prepare(name,read){
+export async function prepare(name,read,live=null){
   const project=verifyProject(await read(['project','list','--json'],'projects'),name);
   const branchArgs=['branch','list','--project',project,'--json'];
   const serviceArgs=['service','list','--project',project,'--branch','main','--json'];
   verifyBranch(await read(branchArgs,'branches'),name);
-  const before=existingService(await read(serviceArgs,'services'),name);
+  const before=existingService(await read(serviceArgs,'services'),name,live);
   verifyBranch(await read(branchArgs,'branches'),name);
-  const after=existingService(await read(serviceArgs,'services'),name);
+  const after=existingService(await read(serviceArgs,'services'),name,live);
   require(after.id===before.id,'service_readback_mismatch');
   return {projectId:project,branch:'main',branchId:pinFor(name).branchId,service:after,
     alreadyPresent:true,productionAuthorized:false,applicationDeployed:false,databaseInspected:false};

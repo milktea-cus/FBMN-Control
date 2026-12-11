@@ -30,7 +30,8 @@ export function producerAttempt(payload,run,sha,instance){
 }
 async function main(env){
  const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
- const name=context(env,event,'deploy-api');
+ const operation=event.comment?.body==='/deploy fbmn auth '+env.GITHUB_SHA?'activate-auth':'deploy-api';
+ const name=context(env,event,operation);
  const runs=await verifyMainCi(env,name);
  const run=runs[0];
  require(Number.isSafeInteger(run.id)&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>=1&&

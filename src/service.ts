@@ -5,20 +5,9 @@ import {RegistryOperations,linked} from "./registry-operations";
 import {server,limitedJson,Limiter} from "./http";
 import {Fault,object,exact,instanceId,integer,string,secret,digest,matches,denied,missing,invalid,checkedOrigin,publicLogo} from "./validation";
 const accountActions:readonly AccountAction[]=["request-verification","verify-email","request-password-reset","reset-password"];
-export function controlService(registry:Registry,connector:Connector,admin:AdminAuth,resolverSecret:string){
-  const hash=digest(secret(resolverSecret));
+export function adminAuthentication(admin:AdminAuth){
   const loginLimit=new Limiter();
-  const operations=new RegistryOperations(registry.db,admin.origin,registry.clock);
-  return server(async(req,path,body,bearer)=>{
-    if(req.method==="GET"&&path==="/health")return {ok:true};
-    if(req.method!=="POST")throw missing();
-    if(path.startsWith("/v1/connector/")){
-      if(!bearer)throw denied();return connector.call(path.slice("/v1/connector/".length),body,bearer);
-    }
-    if(path==="/internal/v1/resolve"){
-      if(!bearer||!matches(bearer,hash))throw denied();return registry.resolve(body);
-    }
-    if(!path.startsWith("/admin/v1/"))throw missing();
+  return async(req:import("node:http").IncomingMessage,path:string,body:unknown,bearer:string|undefined)=>{
     const accountAction=accountActions.find(action=>path==="/admin/v1/"+action);
     if(accountAction){
       if(bearer!==undefined)throw denied();
@@ -31,6 +20,25 @@ export function controlService(registry:Registry,connector:Connector,admin:Admin
       return admin.signIn(body);
     }
     if(path==="/admin/v1/sign-out"){exact(object(body),[]);return admin.signOut(bearer);}
+    return undefined;
+  };
+}
+export function controlService(registry:Registry,connector:Connector,admin:AdminAuth,resolverSecret:string){
+  const hash=digest(secret(resolverSecret));
+  const authenticateAdmin=adminAuthentication(admin);
+  const operations=new RegistryOperations(registry.db,admin.origin,registry.clock);
+  return server(async(req,path,body,bearer)=>{
+    if(req.method==="GET"&&path==="/health")return {ok:true};
+    if(req.method!=="POST")throw missing();
+    if(path.startsWith("/v1/connector/")){
+      if(!bearer)throw denied();return connector.call(path.slice("/v1/connector/".length),body,bearer);
+    }
+    if(path==="/internal/v1/resolve"){
+      if(!bearer||!matches(bearer,hash))throw denied();return registry.resolve(body);
+    }
+    if(!path.startsWith("/admin/v1/"))throw missing();
+    const handled=await authenticateAdmin(req,path,body,bearer);
+    if(handled!==undefined)return handled;
     const read=path==="/admin/v1/list"||path==="/admin/v1/detail";
     const actor=await admin.verify(bearer,!read);
     const b=object(body);
