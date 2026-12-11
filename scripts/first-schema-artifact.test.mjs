@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {producerAttempt} from './fetch-first-schema-ci.mjs';
 const sha='a'.repeat(40),run={id:123,run_attempt:3};
-const job=(name,attempt,conclusion='success',upload='success')=>({name,run_id:run.id,head_sha:sha,run_attempt:attempt,status:'completed',conclusion,steps:[{name:'Retain exactly the tested first-schema SDK and bundle for production',status:'completed',conclusion:upload}]});
+const job=(name,attempt,conclusion='success',upload='success')=>({name,run_id:run.id,head_sha:sha,run_attempt:attempt,status:'completed',conclusion,steps:[{name:'Retain exactly the tested production API and deployment SDK',status:'completed',conclusion:upload}]});
 const payload=jobs=>({jobs,total_count:jobs.length});
 test('use actual successful artifact producer attempt after partial CI rerun',()=>{
  assert.equal(producerAttempt(payload([job('control',1),job('android',3)]),run,sha,'fbmn-control'),1);

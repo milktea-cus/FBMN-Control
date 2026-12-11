@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Authorize ONLY the first schema operation against independently stored policy.
+"""Authorize the locked first production API deployment against independently stored policy.
 Never copy target policy into the environment from CI. Never print policy values.
 """
 import json
@@ -192,7 +192,7 @@ def verify(env, event, root, get=github):
             , "untrusted_context")
     body = comment.get("body")
     reconcile = re.fullmatch(r"/turso reconcile " + sha + r" ([A-Za-z0-9][A-Za-z0-9_-]{0,99})", body or "")
-    require(body == "/turso bootstrap " + sha or reconcile is not None, "untrusted_context")
+    require(body == "/deploy fbmn api " + sha or body == "/turso bootstrap " + sha or reconcile is not None, "untrusted_context")
     actor = env.get("GITHUB_ACTOR", "")
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]{0,38}", actor)
             and all(u.get("id") == OWNER and u.get("type") == "User" and u.get("login") == actor
@@ -243,7 +243,7 @@ def verify(env, event, root, get=github):
         require(permission.get("permission") == "admin" and permission.get("user", {}).get("id") == OWNER,
                 "release_actor_mismatch")
         require(get(prefix + "/branches/main").get("commit", {}).get("sha") == sha, "main_advanced")
-    return {"instance": spec["instance"], "sourceSha": sha, "operation": "reconcile" if reconcile else "first-schema",
+    return {"instance": spec["instance"], "sourceSha": sha, "operation": "reconcile" if reconcile else ("deploy-api" if body == "/deploy fbmn api " + sha else "first-schema"),
             "versionId": reconcile[1] if reconcile else None,
             "serviceId": spec["service"], "productionAuthorized": False}
 
