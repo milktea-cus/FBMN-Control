@@ -1,0 +1,23 @@
+# LOT 06E - isolated platform provisioning and recovery
+
+Use the four owner-provided credentials in the existing protected main environment. The exact owner command `/provision fbmn platform SHA` on Control issue #1 verifies current main CI and retrieves the exact tested production archive. It inventories both roles before any resource write, reuses matching existing targets, and creates only missing Resolver/Relay projects (no Prisma Postgres) plus the independent Singapore Relay Turso database. Existing Order/Control Prisma IDs are pinned; their database hostnames/names/regions are pinned while returned DbIds are format-checked and reported, NOT claimed to match independently pinned UUIDs. These existing databases are never connected to or modified here.
+
+## Scope and authorization
+
+Provisioning authority is limited to the two isolated roles. The script no longer writes any production variables into the existing Control or Order projects. Those changes require the corresponding independent FBMN_RELEASE_POLICY decision and authenticated handoff during business activation. It reports `existingProjectsModified:false` and `handoffVerified:false`, not completed NPP integration. No public route/NPP activation, APK release or business unlock is implied by successful role health checks.
+
+Customer FCM is checked with a validate-only request, never a real device/topic notification. Provider tokens remain in the protected workflow, not in deployed roles. Generated scoped runtime secrets are retained in the protected environment before dependent writes. No existing secret is regenerated or replaced. No preview environment is created.
+
+## Configuration proof before database or messaging access
+
+Prisma env list/API return metadata, not saved values. A matching name is not proof of the value. Unknown pre-existing role configuration without this workflow's receipt is rejected before resource writes; it needs explicit provider reconciliation, not overwrite. For owned configuration, retain an intent receipt before adding variables. The CI-tested `provision.mjs` entrypoint checks a salted digest of the exact injected values against the generated non-secret `provision-config.json` before importing the normal runtime. A wrong Relay URL/token/wrap/scopes/FCM account, or Resolver key, fails before DB connection, schema initialization or notification sending. Only hashes, salt and public resource identities enter receipts; no secret values are written to artifacts or logs. Existing role values are never silently updated.
+
+## Interrupted provisioning
+
+Before writing anything, inspect version history for BOTH existing roles. An unrecognized active/unpromoted version stops the workflow. A candidate ID is retained immediately after deployment returns and before readiness checks/promotion. On another exact owner command, read back the recorded project/branch/service/version, reprobe it and promote that same candidate; do not deploy another version to hide an uncertain result. If promotion already succeeded, verify and reuse the recorded live version. If the deploy response was lost before an ID could be recorded, stop for provider reconciliation; do not retry creation blindly.
+
+If main advanced, the current exact-SHA command can resume a receipt from an earlier main only after verifying ancestry, both successful historical main CI runs, identical tested role artifact/dependencies and identical expected configuration. Keep the earlier version/source identity; only missing roles use the current tested archive. Changed code or configuration requires an explicitly reviewed adoption/update, not receipt deletion or mutation of a live version. No old-main command or unchecked SHA rewrite is supported.
+
+A Relay DB with the exact reviewed schema and no rows may be accepted after interrupted initialization; a populated or mismatched schema is not migrated here. Preserve the receipt, existing versions and keys when a run stops. After successful isolated-role deployment, verify and record actual origins, then activate Control/Order using their own protected workflows and test the authenticated handoff. Keep temporary management credentials only until end-to-end commissioning is finished, then revoke them.
+
+Regression coverage includes a real child-process proof failure before runtime import, per-value mismatch (including DB URL), both-role history checks before mutation, same-version pending promotion, wrong-service rejection, compatible historical receipt reuse, artifact digest changes, and the absence of any existing-project write path. Sources for write-only variable semantics: https://www.prisma.io/docs/compute/environment-variables and https://www.prisma.io/docs/compute/limitations .

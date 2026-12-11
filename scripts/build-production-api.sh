@@ -25,6 +25,15 @@ cp "$shared/production-resolver-config.mjs" "$out/resolver/config.mjs"
 cp "$shared/production-resolver-boot.mjs" "$out/resolver/index.mjs"
 printf '{"type":"commonjs","private":true}\n' > "$out/resolver/package.json"
 node --experimental-sqlite "$shared/build-production-relay.mjs" "$out"
+# Provisioning must prove every expected injected value before either role's
+# normal entrypoint can touch a DB or FCM. This wrapper is part of the CI archive.
+for role in resolver relay; do
+ cp "$shared/platform-runtime-proof.mjs" "$out/$role/provision.mjs"
+ if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/$role/provision.mjs" >"$RUNNER_TEMP/fbmn-role-proof-smoke.log" 2>&1; then
+  echo "Role without a configuration proof unexpectedly ran"; exit 1
+ fi
+ grep -Fx 'FBMN_ROLE_CONFIGURATION_REFUSED' "$RUNNER_TEMP/fbmn-role-proof-smoke.log"
+done
 cp "$plan" "$out/plan.json"
 # Keep the generated client/WASM/runtime package files intact; Bun runs this
 # exact package directory. Do not bundle or copy environment files/databases.
