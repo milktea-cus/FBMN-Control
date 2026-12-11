@@ -24,6 +24,7 @@ cp "$out/dist/src/"{resolver,http,validation}.js "$out/resolver/"
 cp "$shared/production-resolver-config.mjs" "$out/resolver/config.mjs"
 cp "$shared/production-resolver-boot.mjs" "$out/resolver/index.mjs"
 printf '{"type":"commonjs","private":true}\n' > "$out/resolver/package.json"
+node --experimental-sqlite "$shared/build-production-relay.mjs" "$out"
 cp "$plan" "$out/plan.json"
 # Keep the generated client/WASM/runtime package files intact; Bun runs this
 # exact package directory. Do not bundle or copy environment files/databases.
@@ -35,11 +36,11 @@ if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/index.js" >"$RUNNER_TEMP/fb
 fi
 grep -Fx 'FBMN_PRODUCTION_API_REFUSED' "$RUNNER_TEMP/fbmn-api-smoke.log"
 # These entrypoints must refuse incomplete or cross-role configuration.
-for entry in production-control-business-boot.mjs resolver/index.mjs; do
+for entry in production-control-business-boot.mjs resolver/index.mjs relay/index.mjs; do
  if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/$entry" >"$RUNNER_TEMP/fbmn-business-smoke.log" 2>&1; then
   echo "Unconfigured production role unexpectedly ran"; exit 1
  fi
- grep -Ex 'FBMN_CONTROL_BUSINESS_REFUSED|FBMN_RESOLVER_REFUSED' "$RUNNER_TEMP/fbmn-business-smoke.log"
+ grep -Ex 'FBMN_CONTROL_BUSINESS_REFUSED|FBMN_RESOLVER_REFUSED|FBMN_RELAY_REFUSED' "$RUNNER_TEMP/fbmn-business-smoke.log"
 done
 # Exercise precisely the shipped generated client and HTTP adapter with a
 # temporary LOCAL database. This test file is not part of the deploy artifact.
@@ -50,3 +51,12 @@ rm "$out/.smoke.mjs"
 cp "$shared/production-business-smoke.mjs" "$out/.business-smoke.mjs"
 bun "$out/.business-smoke.mjs"
 rm "$out/.business-smoke.mjs"
+
+# Exercise the separately deployable Relay with no ancestor Prisma package.
+relaycheck="$(mktemp -d "$RUNNER_TEMP/fbmn-relay-smoke.XXXXXX")"
+trap 'rm -rf "$relaycheck"' EXIT
+cp -R "$out/relay/." "$relaycheck/"
+cp "$shared/production-relay-smoke.mjs" "$relaycheck/.smoke.mjs"
+bun "$relaycheck/.smoke.mjs"
+rm -rf "$relaycheck"
+trap - EXIT

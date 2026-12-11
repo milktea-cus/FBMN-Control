@@ -49,6 +49,13 @@ test("Relay: signed installation switch, replay, revocation, cross-NPP and outag
     offline=false;now+=31000;await relay.drainOnce();assert.equal(sent.length,0);
     await assert.rejects(relay.call("enqueue",enqueue("npp-a",1),a));
     const second=enqueue("npp-b",2);await relay.call("enqueue",second,b);
+    // During a rollout a worker with only the previous scope must not claim,
+    // cancel or delay a delivery owned by the newly configured scope.
+    const previous=new Relay(db,[scopes[0]!],wrap,sender,()=>now);
+    assert.equal(await previous.drainOnce(),false);
+    const waiting=(await db.execute({sql:"SELECT state,attempts,lease_until FROM relay_delivery WHERE instance_id=? AND delivery_id=?",args:["npp-b",second.deliveryId]})).rows[0];
+    assert.equal(waiting?.state,"PENDING");assert.equal(waiting?.attempts,0);assert.equal(waiting?.lease_until,0);
+    assert.equal(sent.length,0);
     // Restart with the same durable registry and encryption key.
     relay=new Relay(db,scopes,wrap,sender,()=>now);
     await relay.drainOnce();assert.deepEqual(sent,[{instanceId:"npp-b",bindingRevision:2,token}]);
