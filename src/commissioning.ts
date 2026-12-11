@@ -6,12 +6,16 @@ import {adminAuthentication} from "./service";
 import {Registry} from "./registry";
 import {linked} from "./registry-operations";
 
-// Auth commissioning enables only the explicitly configured identity's setup,
-// sign-in/out, and read-only registry. All business mutations remain locked.
-export function commissioningServer(db:PrismaClient,proof:Readonly<Record<string,unknown>>,admin?:AdminAuth){
-  const check=async()=>{if(await db.instance.count()!==0)throw Error("Registry no longer empty");};
+// Auth-only commissioning/recovery enables the configured identity's setup,
+// sign-in/out and read-only registry. All business mutations remain locked.
+// Populated registry recovery retains the same independently configured public
+// link origin as business; never manufacture links from the Control API origin.
+export function commissioningServer(db:PrismaClient,proof:Readonly<Record<string,unknown>>,admin?:AdminAuth,linkOrigin?:string){
+  const check=async()=>{
+    if(await db.instance.count()!==0&&(!admin||!linkOrigin))throw Error("Registry recovery requires configured link origin");
+  };
   const authenticate=admin?adminAuthentication(admin):undefined;
-  const registry=admin?new Registry(db,admin.origin):undefined;
+  const registry=admin?new Registry(db,linkOrigin??admin.origin):undefined;
   const s=server(async(req,path,body,bearer)=>{
     if(req.method==="GET"&&path==="/health")return {ok:true};
     if(req.method==="GET"&&(path==="/readyz"||path==="/api/v1/commissioning")){
@@ -22,6 +26,7 @@ export function commissioningServer(db:PrismaClient,proof:Readonly<Record<string
       if(handled!==undefined)return handled;
       if(path==="/admin/v1/list"||path==="/admin/v1/detail"){
         await admin.verify(bearer,false);
+        if(!linkOrigin)await check();
         const b=object(body);
         if(path==="/admin/v1/list"){
           exact(b,Object.hasOwn(b,"filter")?["query","offset","filter"]:["query","offset"]);

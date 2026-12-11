@@ -33,7 +33,7 @@ async function count(db,sql){
  if(rows.length!==1||rows[0].n==null||!Number.isSafeInteger(Number(rows[0].n)))throw fail();
  return Number(rows[0].n);
 }
-export async function inspectFresh(db,plan){
+async function inspectSchema(db,plan){
  validatePlan(plan);
  const rows=canonical((await db.execute(schemaQuery)).rows);
  if(!rows.length){
@@ -43,6 +43,18 @@ export async function inspectFresh(db,plan){
  if(!equal(rows,plan.schema))throw fail();
  const receipts=(await db.execute('SELECT migration,sha256 FROM "fbmn_schema_receipts" ORDER BY migration')).rows.map(({migration,sha256})=>({migration,sha256}));
  if(!equal(receipts,plan.receipts))throw fail();
+ if((await db.execute('PRAGMA foreign_key_check')).rows.length)throw fail();
+ return 'INITIALIZED';
+}
+// Production Control restarts must verify the existing schema and receipts,
+// not require the registry to remain empty after the first successful create.
+// This cannot authorize a bootstrap or relax Order's empty/paused check.
+export async function inspectRegistrySchema(db,plan){
+ if(plan?.instance!=='fbmn-control'||await inspectSchema(db,plan)!=='INITIALIZED')throw fail();
+ return 'INITIALIZED';
+}
+export async function inspectFresh(db,plan){
+ if(await inspectSchema(db,plan)==='EMPTY')return 'EMPTY';
  for(const row of plan.schema.filter(x=>x.type==='table')){
   if(row.name==='fbmn_schema_receipts')continue;
   if(plan.instance==='fbmn-order'&&row.name==='npp_access_state'){
@@ -50,7 +62,6 @@ export async function inspectFresh(db,plan){
    if(states.length!==1||states[0].id!=='local'||Number(states[0].paused)!==1||Number(states[0].revision)!==1)throw fail();
   }else if(await count(db,'SELECT count(*) AS n FROM '+quote(row.name))!==0)throw fail();
  }
- if((await db.execute('PRAGMA foreign_key_check')).rows.length)throw fail();
  return 'INITIALIZED';
 }
 export async function initializeFresh(client,plan){
