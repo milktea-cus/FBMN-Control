@@ -22,7 +22,7 @@ export function producerAttempt(payload,run,sha,instance){
  const candidates=payload.jobs.filter(j=>allowed.includes(j.name)&&
   j.run_id===run.id&&j.head_sha===sha&&j.status==='completed'&&j.conclusion==='success'&&
   Number.isSafeInteger(j.run_attempt)&&j.run_attempt>=1&&j.run_attempt<=run.run_attempt&&
-  j.steps?.filter(s=>s.name==='Retain exactly the tested first-schema SDK and bundle for production'&&s.status==='completed'&&s.conclusion==='success').length===1);
+  j.steps?.filter(s=>s.name==='Retain exactly the tested production API and deployment SDK'&&s.status==='completed'&&s.conclusion==='success').length===1);
  require(candidates.length>0,'ci_artifact_producer_missing');
  const latest=Math.max(...candidates.map(j=>j.run_attempt));
  require(candidates.filter(j=>j.run_attempt===latest).length===1,'ci_artifact_producer_ambiguous');
@@ -30,7 +30,7 @@ export function producerAttempt(payload,run,sha,instance){
 }
 async function main(env){
  const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
- const name=context(env,event,'bootstrap-db');
+ const name=context(env,event,'deploy-api');
  const runs=await verifyMainCi(env,name);
  const run=runs[0];
  require(Number.isSafeInteger(run.id)&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>=1&&
@@ -41,7 +41,7 @@ async function main(env){
  const jobs=await fetch(api+'/actions/runs/'+run.id+'/jobs?filter=latest&per_page=100',{headers:auth,redirect:'error',signal:AbortSignal.timeout(20000)});
  require(jobs.ok,'ci_artifact_jobs_failed');
  const attempt=producerAttempt(await jobs.json(),run,env.GITHUB_SHA,name);
- const artifactName='fbmn-first-schema-'+env.GITHUB_SHA+'-'+attempt;
+ const artifactName='fbmn-production-api-'+env.GITHUB_SHA+'-'+attempt;
  const result=await fetch(api+'/actions/runs/'+run.id+'/artifacts?per_page=100',{headers:auth,redirect:'error',signal:AbortSignal.timeout(20000)});
  require(result.ok,'ci_artifact_list_failed');
  const payload=await result.json();
@@ -63,7 +63,7 @@ async function main(env){
  require(target.protocol==='https:'&&!target.username&&!target.password&&!target.port,'ci_artifact_storage_invalid');
  const body=await fetch(target,{redirect:'error',signal:AbortSignal.timeout(180000)});
  require(body.ok&&body.body,'ci_artifact_download_failed');
- const zip=join(env.RUNNER_TEMP,'fbmn-first-schema-ci.zip');
+ const zip=join(env.RUNNER_TEMP,'fbmn-production-api-ci.zip');
  let size=0;
  const limited=async function*(source){for await(const chunk of source){size+=chunk.byteLength;require(size<=1073741824,'ci_artifact_size_invalid');yield chunk;}};
  await pipeline(Readable.fromWeb(body.body),limited,createWriteStream(zip,{flags:'wx'}));
@@ -72,16 +72,16 @@ async function main(env){
   'import sys,zipfile,shutil',
   'from pathlib import Path',
   'with zipfile.ZipFile(sys.argv[1]) as z:',
-  '    assert z.namelist() == ["fbmn-first-schema.tar.gz"]',
-  '    entry=z.getinfo("fbmn-first-schema.tar.gz")',
+  '    assert z.namelist() == ["fbmn-production-api.tar.gz"]',
+  '    entry=z.getinfo("fbmn-production-api.tar.gz")',
   '    assert 0 < entry.file_size <= 1073741824',
   '    with z.open(entry) as src, open(sys.argv[2],"xb") as dst: shutil.copyfileobj(src,dst)',
- ].join('\n'),zip,join(env.RUNNER_TEMP,'fbmn-first-schema.tar.gz')],{encoding:'utf8',timeout:180000});
+ ].join('\n'),zip,join(env.RUNNER_TEMP,'fbmn-production-api.tar.gz')],{encoding:'utf8',timeout:180000});
  require(unpack.status===0,'ci_artifact_zip_invalid');
- const untar=spawnSync('tar',['--no-same-owner','--no-same-permissions','-xzf',join(env.RUNNER_TEMP,'fbmn-first-schema.tar.gz'),'-C',env.RUNNER_TEMP],{encoding:'utf8',timeout:180000});
+ const untar=spawnSync('tar',['--no-same-owner','--no-same-permissions','-xzf',join(env.RUNNER_TEMP,'fbmn-production-api.tar.gz'),'-C',env.RUNNER_TEMP],{encoding:'utf8',timeout:180000});
  require(untar.status===0,'ci_artifact_extract_failed');
  const plan=validatePlan(JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-first-schema-plan.json'),'utf8')));
  require(plan.instance===name&&plan.sourceSha===env.GITHUB_SHA,'ci_artifact_source_mismatch');
- console.log('FBMN first-schema CI artifact verified: run '+run.id+', producer attempt '+attempt+', artifact '+artifact.id);
+ console.log('FBMN production API CI artifact verified: run '+run.id+', producer attempt '+attempt+', artifact '+artifact.id);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main(process.env).catch(error=>{const code=error?.message;console.error('FBMN artifact refused: '+(/^ci_artifact_[a-z_]+$/.test(code??'')?code:'verification_failed'));process.exitCode=1;});

@@ -82,6 +82,16 @@ class BootstrapPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_locked_policy_authorizes_exact_initial_api_operation(self):
+        self.event["comment"]["body"] = "/deploy fbmn api " + self.env["GITHUB_SHA"]
+        result = self.verify()
+        self.assertEqual(result["operation"], "deploy-api")
+        self.assertFalse(result["productionAuthorized"])
+        self.assertIsNone(result["versionId"])
+        self.event["comment"]["body"] += " extra"
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_safe_diagnostics_do_not_echo_policy_values(self):
         self.protected["target"]["backend"]["prismaServiceId"] = "private-input-fixture"
         with self.assertRaises(policy.PolicyDiagnostic) as cm:

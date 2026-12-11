@@ -34,18 +34,18 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: '1.3.13'
-      - name: Compile actual pinned deployment SDK contract and locked bootstrap bundle (no provider credentials)
+      - name: Compile and smoke-test actual production API and pinned SDK (no provider credentials)
         run: |
           node --experimental-sqlite --input-type=module -e 'import{registryPlan}from"./scripts/first-schema-registry.mjs";import{writeFileSync}from"node:fs";writeFileSync(process.env.RUNNER_TEMP+"/fbmn-first-schema-plan.json",JSON.stringify(registryPlan(process.env.GITHUB_SHA)))'
-          bash scripts/build-first-schema.sh "$PWD" "$RUNNER_TEMP/fbmn-first-schema-plan.json"
+          bash scripts/build-production-api.sh "$PWD" "$RUNNER_TEMP/fbmn-first-schema-plan.json"
           bash scripts/setup-first-schema-sdk.sh
           bash scripts/pack-first-schema.sh
-      - name: Retain exactly the tested first-schema SDK and bundle for production
+      - name: Retain exactly the tested production API and deployment SDK
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: fbmn-first-schema-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/fbmn-first-schema.tar.gz
+          name: fbmn-production-api-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fbmn-production-api.tar.gz
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
