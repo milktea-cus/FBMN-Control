@@ -2,6 +2,8 @@ import copy
 import importlib.util
 import json
 import unittest
+from unittest.mock import patch
+import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -77,6 +79,25 @@ class BootstrapPolicyTests(unittest.TestCase):
         self.branch = "*"
         with self.assertRaises(ValueError):
             self.verify()
+
+    def test_safe_diagnostics_do_not_echo_policy_values(self):
+        self.protected["target"]["backend"]["prismaServiceId"] = "private-input-fixture"
+        with self.assertRaises(policy.PolicyDiagnostic) as cm:
+            self.verify()
+        self.assertEqual(policy.safe_error(cm.exception), "mismatch: target.backend.prismaServiceId")
+        self.assertNotIn("private-input-fixture", policy.safe_error(cm.exception))
+        self.assertEqual(policy.safe_error(ValueError("private-input-fixture")), "invalid_response_or_policy_shape")
+
+    def test_api_failure_names_endpoint_and_http_status_without_stderr(self):
+        path = "repos/" + self.repo + "/environments/fbmn-instance-production/variables/FBMN_RELEASE_POLICY"
+        err = subprocess.CalledProcessError(1, ["gh"], stderr="gh: private-input-fixture (HTTP 403)")
+        with patch.dict("os.environ", {"GITHUB_REPOSITORY": self.repo,
+                                       "FBMN_POLICY_READ_TOKEN": "fixture-token"}):
+            with patch.object(policy.subprocess, "run", side_effect=err):
+                with self.assertRaises(policy.PolicyDiagnostic) as cm:
+                    policy.github(path)
+        self.assertEqual(policy.safe_error(cm.exception), "environment_variable: HTTP 403")
+        self.assertNotIn("private-input-fixture", policy.safe_error(cm.exception))
 
 if __name__ == "__main__":
     unittest.main()
