@@ -135,6 +135,7 @@ class ControlSession {
   String? email,subject;
   DateTime? _signedAt;
   int _epoch=0;
+  bool storageClearRequired=false;
   Future<void> _storage=Future<void>.value();
   bool get authenticated => _token!=null;
   bool get fresh => _signedAt!=null && DateTime.now().difference(_signedAt!)<const Duration(minutes:4);
@@ -145,17 +146,20 @@ class ControlSession {
     final next=_storage.then((_) async {
       try { await operation(); } on ControlFailure { rethrow; } catch (_) { throw const ControlFailure('storage'); }
     });
-    _storage=next.then<void>((_) {},onError:(Object _,StackTrace __){});
+    _storage=next.then<void>((_) {},onError:(Object _,StackTrace _){});
     return next;
   }
   Future<void> _discard() async {
     clear();
+    storageClearRequired=true;
     await _persist(() async { await store?.clear(); });
+    storageClearRequired=false;
   }
   /// Verify the stored credential with the existing authorized read endpoint.
   /// Transient errors never erase the encrypted session. No cached privileges.
   Future<void> restore() async {
     final target=store;
+    if(storageClearRequired){await _discard();return;}
     if(target==null)return;
     final epoch=++_epoch;
     await _storage;
@@ -174,11 +178,15 @@ class ControlSession {
       _token=token;subject=id as String;email=address as String;
       _signedAt=null; // Restoring is not fresh password authentication.
     } on ControlFailure catch(e) {
-      if(epoch==_epoch&&e.status==401&&e.code=='unauthorized')await _discard();
-      else if(epoch==_epoch)rethrow;
+      if(epoch==_epoch&&e.status==401&&e.code=='unauthorized'){
+        await _discard();
+      }else if(epoch==_epoch){
+        rethrow;
+      }
     }
   }
   Future<void> signIn(String address,String password,{bool sameIdentity=false}) async {
+    if(storageClearRequired)throw const ControlFailure('storage');
     final epoch=++_epoch;
     final prior=_token;
     final priorSubject=subject,priorEmail=email;
@@ -226,7 +234,12 @@ class ControlSession {
   void clear(){_epoch++;_token=null;email=null;subject=null;_signedAt=null;}
   Future<void> signOut()async{
     final token=_token;
-    await _discard();
-    if(token!=null)await api.post('sign-out',{},token:token);
+    Object? localError;
+    try{await _discard();}catch(e){localError=e;}
+    try{
+      if(token!=null)await api.post('sign-out',{},token:token);
+    }finally{
+      if(localError!=null)throw localError;
+    }
   }
 }

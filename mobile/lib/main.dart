@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'account_setup.dart';
 import 'session_store.dart';
@@ -18,14 +19,15 @@ class ControlApp extends StatefulWidget {
   final String origin;
   @override State<ControlApp> createState()=>_ControlAppState();
 }
-class _ControlAppState extends State<ControlApp> {
+class _ControlAppState extends State<ControlApp> with WidgetsBindingObserver {
   late final ControlSession session=ControlSession(widget.client,store:widget.store,origin:widget.origin);
   final navigator=GlobalKey<NavigatorState>();
-  bool restoring=false,clearing=false;
+  bool restoring=false,clearing=false,backgrounded=false,rechecking=false;
   String? restoreError;
   @override void initState(){
     super.initState();
-    if(widget.store!=null)restore();
+    WidgetsBinding.instance.addObserver(this);
+    if(widget.store!=null)unawaited(restore());
   }
   Future<void> restore()async{
     if(restoring||clearing)return;
@@ -34,10 +36,26 @@ class _ControlAppState extends State<ControlApp> {
     catch(e){if(mounted)restoreError=failureMessage(e);}
     finally{if(mounted)setState(()=>restoring=false);}
   }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    if(state==AppLifecycleState.paused||state==AppLifecycleState.hidden){
+      backgrounded=true;
+    }else if(state==AppLifecycleState.resumed&&backgrounded){
+      backgrounded=false;
+      if(session.authenticated&&!clearing&&!rechecking)unawaited(revalidate());
+    }
+  }
+  Future<void> revalidate()async{
+    rechecking=true;
+    try{await session.call('list',{'query':'','offset':0,'filter':'ALL'});}
+    catch(_){if(mounted)invalidated();}
+    finally{rechecking=false;}
+  }
   void invalidated(){
     if(!session.authenticated&&mounted){
       navigator.currentState?.popUntil((route)=>route.isFirst);
-      setState((){});
+      setState((){
+        if(session.storageClearRequired)restoreError='Chưa xóa được phiên đã lưu. Hãy thử lại.';
+      });
     }
   }
   Future<void> logout()async{
@@ -54,13 +72,15 @@ class _ControlAppState extends State<ControlApp> {
         }else{
           restoreError=null;invalidated();
           final c=navigator.currentContext;
-          if(c!=null&&c.mounted)ScaffoldMessenger.maybeOf(c)?.showSnackBar(
-            const SnackBar(content:Text('Đã xóa phiên trên thiết bị; chưa xác nhận thu hồi phía máy chủ.')));
+          if(c!=null&&c.mounted){
+            ScaffoldMessenger.maybeOf(c)?.showSnackBar(
+              const SnackBar(content:Text('Đã xóa phiên trên thiết bị; chưa xác nhận thu hồi phía máy chủ.')));
+          }
         }
       }
     }finally{if(mounted)setState(()=>clearing=false);}
   }
-  @override void dispose(){session.clear();widget.client.close();super.dispose();}
+  @override void dispose(){WidgetsBinding.instance.removeObserver(this);session.clear();widget.client.close();super.dispose();}
   Widget recovery()=>Scaffold(body:SafeArea(child:Center(child:Padding(
     padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Text('Khôi phục phiên FBMN Control',textAlign:TextAlign.center),

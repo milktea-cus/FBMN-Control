@@ -7,9 +7,10 @@ const origin='https://control.example.com';
 class Store implements ControlSessionStore {
   Json? value;
   int clears=0;
+  bool failClear=false;
   @override Future<Json?> read()async=>value==null?null:Map<String,dynamic>.of(value!);
   @override Future<void> write(Json record)async{value=Map<String,dynamic>.of(record);}
-  @override Future<void> clear()async{value=null;clears++;}
+  @override Future<void> clear()async{if(failClear)throw StateError('storage unavailable');value=null;clears++;}
 }
 class Api implements ControlClient {
   final calls=<String>[];
@@ -26,7 +27,7 @@ class Api implements ControlClient {
 ControlSession scoped(Api api,Store store)=>ControlSession(api,store:store,origin:origin);
 void main(){
   test('saved encrypted-store contract survives disposal and restores without password or fresh write grant',()async{
-    final store=Store(),api=Api(),first=scoped(Api(),Store());
+    final store=Store(),api=Api();
     // A separate app process uses the same store, never the old memory.
     final login=scoped(api,store);
     await login.signIn('admin@example.com','password-fixture');
@@ -40,7 +41,6 @@ void main(){
     expect(next.fresh,false);
     expect(api.calls,['sign-in','list']);
     expect(store.clears,0);
-    expect(first.authenticated,false);
   });
   test('network failure preserves saved session and confirmed rejection clears it',()async{
     final store=Store(),api=Api();
@@ -59,15 +59,32 @@ void main(){
     expect(restored.authenticated,false);
   });
   test('logout removes the durable credential even when remote revocation fails',()async{
-    final store=Store(),api=Api(),session=scoped(Api(),Store());
+    final store=Store(),api=Api();
     final current=scoped(api,store);
     await current.signIn('admin@example.com','fixture');
     api.failure=const ControlFailure('unavailable');
     await expectLater(current.signOut(),throwsA(isA<ControlFailure>()));
     expect(store.value,isNull);
     expect(current.authenticated,false);
-    await scoped(api,store).restore();
-    expect(session.authenticated,false);
+    final restarted=scoped(api,store);
+    await restarted.restore();
+    expect(restarted.authenticated,false);
+  });
+  test('failed secure deletion blocks restore and still attempts revocation',()async{
+    final store=Store(),api=Api();
+    final current=scoped(api,store);
+    await current.signIn('admin@example.com','fixture');
+    store.failClear=true;
+    await expectLater(current.signOut(),throwsA(isA<ControlFailure>()));
+    expect(current.storageClearRequired,true);
+    expect(current.authenticated,false);
+    expect(api.calls.last,'sign-out');
+    await expectLater(current.restore(),throwsA(isA<ControlFailure>()));
+    expect(current.authenticated,false);
+    store.failClear=false;
+    await current.restore();
+    expect(store.value,isNull);
+    expect(current.storageClearRequired,false);
   });
   testWidgets('background time and process recreation do not log out',(tester)async{
     final store=Store(),api=Api();
