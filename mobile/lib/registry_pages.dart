@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'control_api.dart';
 import 'native_tools.dart';
 import 'registry_tools.dart';
+import 'registry_home_widgets.dart';
 import 'ui.dart';
 import 'update_page.dart';
 
@@ -78,14 +79,19 @@ class _RegistryHomeState extends State<RegistryHome>{
     await load(page:0);
     if(made!=null&&mounted)await open({'id':made});
   }
+  void resetSearch(){
+    query.clear();setState(()=>filter='ALL');unawaited(load(page:0,applyQuery:true));
+  }
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:Row(children:[Image.asset('assets/branding/fbmn-transparent-logo.webp',height:34),const SizedBox(width:10),const Text('FBMN Control')]),
-      actions:[IconButton(tooltip:'Tải lại',onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh))]),
+    appBar:AppBar(titleSpacing:16,title:Row(children:[
+      Image.asset('assets/branding/fbmn-transparent-logo.webp',height:28,width:96,fit:BoxFit.contain),
+      const SizedBox(width:12),const Flexible(child:Text('Control',maxLines:1,overflow:TextOverflow.ellipsis)),
+    ]),actions:[IconButton(tooltip:'Tải lại',onPressed:busy?null:()=>load(),icon:const Icon(Icons.refresh_rounded))]),
     bottomNavigationBar:SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(12,4,12,8),child:Glass(child:NavigationBar(
       backgroundColor:Colors.transparent,selectedIndex:tab,onDestinationSelected:(v)=>setState(()=>tab=v),
       destinations:const [NavigationDestination(icon:Icon(Icons.apartment),label:'Nhà phân phối'),NavigationDestination(icon:Icon(Icons.admin_panel_settings),label:'Nền tảng')])))),
     floatingActionButton:tab==0?FloatingActionButton.extended(onPressed:busy?null:create,icon:const Icon(Icons.add),label:const Text('Thêm NPP')):null,
-    body:tab==1?ListView(padding:const EdgeInsets.all(16),children:[
+    body:SafeArea(top:false,child:tab==1?ListView(padding:const EdgeInsets.all(16),children:[
       Section('Super Admin',[InfoRow('Tài khoản',widget.session.email),const InfoRow('Ứng dụng','vn.fbmn.control'),
         const Text('Control không truy cập đơn hàng, khách hàng hoặc DB nghiệp vụ của NPP.'),
         OutlinedButton.icon(onPressed:widget.onLogout,icon:const Icon(Icons.logout),label:const Text('Đăng xuất'))]),
@@ -96,31 +102,35 @@ class _RegistryHomeState extends State<RegistryHome>{
         const Text('Listing Google Play, signer, Firebase và origin nền tảng sẽ được xác nhận ở bước cấu hình hạ tầng. Chưa phát hành.')]),
       Section('Phát hành Control',[ListTile(contentPadding:EdgeInsets.zero,title:const Text('Kiểm tra cập nhật APK'),trailing:const Icon(Icons.chevron_right),
         onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const UpdatePage())))]),
-    ]):RefreshIndicator(onRefresh:()=>load(),child:ListView(padding:const EdgeInsets.fromLTRB(16,8,16,100),children:[
-      Glass(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text('Nhà phân phối',style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold,color:purple)),
-        Text('$total hồ sơ theo bộ lọc'),const SizedBox(height:12),
-        TextField(controller:query,textInputAction:TextInputAction.search,onSubmitted:(_)=>load(page:0,applyQuery:true),
-          decoration:InputDecoration(labelText:'Tên, ID, mã định tuyến hoặc phiên bản',suffixIcon:IconButton(onPressed:()=>load(page:0,applyQuery:true),icon:const Icon(Icons.search)))),
-        const SizedBox(height:8),Wrap(spacing:6,children:[
-          for(final item in const {'ALL':'Tất cả','ONLINE':'Online','OFFLINE':'Offline','UNPAIRED':'Chưa ghép','PAUSED':'Tạm dừng'}.entries)
-            FilterChip(label:Text(item.value),selected:filter==item.key,onSelected:busy?null:(_){setState(()=>filter=item.key);unawaited(load(page:0));}),
-        ]),
+    ]):RefreshIndicator(onRefresh:()=>load(),child:ListView(
+      key:const ValueKey('registry-list'),physics:const AlwaysScrollableScrollPhysics(),
+      keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.onDrag,
+      padding:const EdgeInsets.fromLTRB(16,8,16,100),children:[
+      Glass(child:Padding(padding:const EdgeInsets.all(20),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('Nhà phân phối',style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.w700,color:ink)),
+        const SizedBox(height:6),
+        Text('Quản lý kết nối và vận hành NPP',style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:const Color(0xff676173))),
       ]))),
+      const SizedBox(height:16),
+      RegistrySearchFilter(controller:query,filter:filter,busy:busy,
+        onSearch:()=>load(page:0,applyQuery:true),
+        onFilter:(value){setState(()=>filter=value);unawaited(load(page:0,applyQuery:true));}),
+      const SizedBox(height:16),
       if(busy)const LinearProgressIndicator(),
       if(error!=null)Section('Không tải được dữ liệu',[Text(error!),TextButton(onPressed:busy?null:()=>load(),child:const Text('Tải lại'))]),
-      if(!busy&&error==null&&rows.isEmpty)const Padding(padding:EdgeInsets.all(24),child:Center(child:Text('Chưa có NPP phù hợp.'))),
-      for(final n in rows)Card(child:ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:16,vertical:10),
-        leading:CircleAvatar(backgroundColor:const Color(0xffeee7fa),child:Icon(Icons.storefront,color:purple)),
-        title:Text(display(jsonMap(n['inventory'])['displayName']),style:const TextStyle(fontWeight:FontWeight.bold)),
-        subtitle:Text('${display(n['id'])} • ${stateLabel(n['connection'])}\n${n['connection']=='ONLINE'?pauseLabel(n['actualPaused']):'Trạng thái thực tế chưa xác nhận'}'),
-        trailing:const Icon(Icons.chevron_right),onTap:busy?null:()=>open(n))),
-      if(total>50||offset>0)Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
-        TextButton(onPressed:busy||offset==0?null:()=>load(page:offset-50),child:const Text('Trang trước')),
-        Text('Trang ${offset~/50+1}'),
-        TextButton(onPressed:busy||offset+50>=total?null:()=>load(page:offset+50),child:const Text('Trang sau')),
-      ]),
-    ])));
+      if(!busy&&error==null)...[
+        Text('$total hồ sơ${filter=='ALL'&&appliedQuery.isEmpty?'':' phù hợp'}',
+          style:Theme.of(context).textTheme.labelLarge?.copyWith(color:const Color(0xff676173))),
+        const SizedBox(height:12),
+        if(rows.isEmpty)RegistryEmptyState(filtered:filter!='ALL'||appliedQuery.isNotEmpty,onReset:resetSearch),
+        for(final n in rows)RegistryInstanceCard(key:ValueKey('npp-${n['id']}'),instance:n,onTap:()=>open(n)),
+        if(total>50||offset>0)Wrap(alignment:WrapAlignment.spaceBetween,crossAxisAlignment:WrapCrossAlignment.center,spacing:8,children:[
+          TextButton(onPressed:offset==0?null:()=>load(page:offset-50),child:const Text('Trang trước')),
+          Text('Trang ${offset~/50+1}'),
+          TextButton(onPressed:offset+50>=total?null:()=>load(page:offset+50),child:const Text('Trang sau')),
+        ]),
+      ],
+    ]))));
 }
 
 class CreatePage extends StatefulWidget{
