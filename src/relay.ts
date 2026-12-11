@@ -198,9 +198,10 @@ export class Relay{
     return true;
   }
 }
-export function relayService(relay:Relay){
+export function relayService(relay:Relay,ready?:()=>Promise<void>){
   return server(async(req,path,body,bearer)=>{
     if(req.method==="GET"&&path==="/health")return {ok:true};
+    if(ready&&req.method==="GET"&&path==="/readyz"){await ready();return {status:"ready"};}
     if(req.method!=="POST"||!path.startsWith("/v1/relay/"))throw missing();
     if(!bearer)throw denied();
     return relay.call(path.slice("/v1/relay/".length),body,bearer);

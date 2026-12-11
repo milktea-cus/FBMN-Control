@@ -73,6 +73,19 @@ try{
  // routes remain unavailable, and no admin endpoint exists on the resolver.
  resolver=resolverService('https://control.example.com',key,(u,opts)=>fetch(base+new URL(u).pathname,opts));
  const publicBase=await listen(resolver);
+ const page=await fetch(publicBase+'/npp/'+record.route.code,{headers:{'Sec-Fetch-Site':'cross-site'}});
+ assert.equal(page.status,200);
+ assert.match(page.headers.get('content-type'),/^text\/html/);
+ const html=await page.text();
+ assert.ok(html.includes(record.route.code)&&html.includes('id=vn.fbmn.order'));
+ assert.ok(!html.includes(key)&&!html.includes(record.instanceId??'never-match-fixture'));
+ assert.notEqual((await fetch(publicBase+'/.well-known/assetlinks.json')).status,200);
+ assert.notEqual((await fetch(publicBase+'/npp/'+record.route.code+'?next=https://evil.invalid')).status,200);
+ const browser=await fetch(publicBase+'/api/v1/resolve',{method:'POST',headers:{'Content-Type':'application/json',Origin:'https://evil.invalid'},body:JSON.stringify({code:record.route.code,protocolVersion:1})});
+ assert.equal(browser.status,403);
+ const {invitationPage}=require('./resolver/resolver.js');
+ const association=JSON.parse(invitationPage('/.well-known/assetlinks.json','ab'.repeat(32)).body);
+ assert.deepEqual(association[0].target,{namespace:'android_app',package_name:'vn.fbmn.order',sha256_cert_fingerprints:[Array(32).fill('AB').join(':')]});
  assert.equal((await post(publicBase,'/api/v1/resolve',{code:record.route.code,protocolVersion:1})).status,404);
  assert.equal((await post(publicBase,'/admin/v1/list',{query:'',offset:0})).status,404);
  await close(resolver);resolver=undefined;

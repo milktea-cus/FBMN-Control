@@ -39,7 +39,8 @@ export class Limiter {
     if(++b.count>limit)throw new Fault(429,"rate_limited");
   }
 }
-export function server(handler:Handler,limit=240){
+type PublicGet={contentType:string;body:string};
+export function server(handler:Handler,limit=240,publicGet?:(path:string)=>PublicGet|undefined){
   const limiter=new Limiter();
   const result=createServer(async(req,res)=>{
     const send=(status:number,value:unknown)=>{
@@ -49,6 +50,16 @@ export function server(handler:Handler,limit=240){
       res.end(JSON.stringify(value));
     };
     try{
+      // Resolver invitation/association documents are the only browser GET
+      // exception. No browser request can reach the native JSON handler.
+      const page=req.method==="GET"?publicGet?.(req.url??""):undefined;
+      if(page){
+        limiter.check(req.socket.remoteAddress??"unknown",limit);
+        res.writeHead(200,{"Content-Type":page.contentType,"Cache-Control":"no-store",
+          "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
+          "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"});
+        res.end(page.body);return;
+      }
       if(req.headers.origin!==undefined||req.headers["sec-fetch-site"]!==undefined)throw new Fault(403,"forbidden");
       if(req.method!=="POST"&&req.method!=="GET")throw new Fault(405,"method_not_allowed");
       const path=req.url??"";
