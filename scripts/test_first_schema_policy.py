@@ -101,6 +101,18 @@ class BootstrapPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_control_apk_commands_are_exact_and_do_not_authorize_business(self):
+        for op in ("bootstrap", "publish"):
+            self.event["comment"]["body"] = "/apk " + op + " control " + self.env["GITHUB_SHA"]
+            result = self.verify()
+            self.assertEqual(result["operation"], "apk-" + op)
+            self.assertFalse(result["productionAuthorized"])
+            for body in (self.event["comment"]["body"] + " extra",
+                         "/apk " + op + " admin " + self.env["GITHUB_SHA"]):
+                self.event["comment"]["body"] = body
+                with self.assertRaises(ValueError):
+                    self.verify()
+
     def test_safe_diagnostics_do_not_echo_policy_values(self):
         self.protected["target"]["backend"]["prismaServiceId"] = "private-input-fixture"
         with self.assertRaises(policy.PolicyDiagnostic) as cm:
