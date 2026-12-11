@@ -101,6 +101,19 @@ class BootstrapPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_business_activation_requires_canonical_closed_pr_and_exact_owner(self):
+        self.event["comment"]["body"] = "/activate fbmn control " + self.env["GITHUB_SHA"]
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.event["issue"] = {"number": 1, "state": "closed",
+            "pull_request": {"url": "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1"}}
+        result = self.verify()
+        self.assertEqual(result["operation"], "activate-business")
+        self.assertFalse(result["productionAuthorized"])  # APK, Order and other releases stay locked
+        self.event["issue"]["state"] = "open"
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_control_apk_commands_are_exact_and_do_not_authorize_business(self):
         for op in ("bootstrap", "publish"):
             self.event["comment"]["body"] = "/apk " + op + " control " + self.env["GITHUB_SHA"]

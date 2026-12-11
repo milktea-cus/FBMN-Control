@@ -34,6 +34,7 @@ for role in resolver relay; do
  fi
  grep -Fx 'FBMN_ROLE_CONFIGURATION_REFUSED' "$RUNNER_TEMP/fbmn-role-proof-smoke.log"
 done
+cp "$shared/control-activation-boot.mjs" "$out/"
 cp "$plan" "$out/plan.json"
 # Keep the generated client/WASM/runtime package files intact; Bun runs this
 # exact package directory. Do not bundle or copy environment files/databases.
