@@ -131,7 +131,7 @@ class ControlSession {
   final ControlClient api;
   final ControlSessionStore? store;
   final String origin;
-  String? _token;
+  String? _token,_pendingToken;
   String? email,subject;
   DateTime? _signedAt;
   int _epoch=0;
@@ -162,6 +162,7 @@ class ControlSession {
     if(storageClearRequired){await _discard();return;}
     if(target==null)return;
     final epoch=++_epoch;
+    _pendingToken=null;
     await _storage;
     Json? saved;
     try { saved=await target.read(); } catch (_) { throw const ControlFailure('storage'); }
@@ -170,11 +171,14 @@ class ControlSession {
     if(saved['origin']!=origin||!_validToken(token)||!_validActor(id,address)) {
       throw const ControlFailure('storage');
     }
+    // Keep a validated saved credential solely for explicit revocation while offline.
+    _pendingToken=token as String;
     try {
-      final reply=await api.post('list',{'query':'','offset':0,'filter':'ALL'},token:token as String);
+      final reply=await api.post('list',{'query':'','offset':0,'filter':'ALL'},token:token);
       if(epoch!=_epoch)return;
       jsonRows(reply['instances']);
       if(reply['total'] is! int)throw const ControlFailure('invalid_response');
+      _pendingToken=null;
       _token=token;subject=id as String;email=address as String;
       _signedAt=null; // Restoring is not fresh password authentication.
     } on ControlFailure catch(e) {
@@ -205,6 +209,7 @@ class ControlSession {
         await store?.write({'origin':origin,'token':token,'subject':actor['subject'],'email':actor['email']});
       });
       if(epoch!=_epoch)throw const ControlFailure('session_changed');
+      _pendingToken=null;
       _token=token;subject=actor['subject'] as String;email=actor['email'] as String;
       _signedAt=DateTime.now();
     }catch(_){
@@ -231,9 +236,9 @@ class ControlSession {
     }
   }
   // In-memory fence only: disposing an app is NOT a logout.
-  void clear(){_epoch++;_token=null;email=null;subject=null;_signedAt=null;}
+  void clear(){_epoch++;_token=null;_pendingToken=null;email=null;subject=null;_signedAt=null;}
   Future<void> signOut()async{
-    final token=_token;
+    final token=_token??_pendingToken;
     Object? localError;
     try{await _discard();}catch(e){localError=e;}
     try{

@@ -14,9 +14,10 @@ class Store implements ControlSessionStore {
 }
 class Api implements ControlClient {
   final calls=<String>[];
+  final tokens=<String?>[];
   ControlFailure? failure;
   @override Future<Json> post(String action,Json body,{String? token})async{
-    calls.add(action);
+    calls.add(action);tokens.add(token);
     if(action=='sign-in')return {'sessionToken':'fixture.signed','actor':{'subject':'admin-fixture','email':body['email']}};
     if(failure!=null)throw failure!;
     if(action=='list')return {'instances':<Json>[],'total':0};
@@ -55,6 +56,21 @@ void main(){
     expect(restored.authenticated,true);
     api.failure=const ControlFailure('unauthorized',401);
     await expectLater(restored.call('list',{}),throwsA(isA<ControlFailure>()));
+    expect(store.value,isNull);
+    expect(restored.authenticated,false);
+  });
+  test('explicit logout after a transient restore failure revokes the saved token',()async{
+    final store=Store(),api=Api();
+    await scoped(api,store).signIn('admin@example.com','fixture');
+    final restored=scoped(api,store);
+    api.failure=const ControlFailure('auth_unavailable',503);
+    await expectLater(restored.restore(),throwsA(isA<ControlFailure>()));
+    expect(restored.authenticated,false);
+    expect(store.value,isNotNull);
+    api.failure=null;
+    await restored.signOut();
+    expect(api.calls.last,'sign-out');
+    expect(api.tokens.last,'fixture.signed');
     expect(store.value,isNull);
     expect(restored.authenticated,false);
   });
