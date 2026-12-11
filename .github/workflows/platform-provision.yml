@@ -45,5 +45,5 @@ jobs:
           FBMN_RELAY_DB_AUTH_TOKEN: ${{ secrets.FBMN_RELAY_DB_AUTH_TOKEN }}
         run: |
           set -euo pipefail
-          cp scripts/platform-provision.mjs "$RUNNER_TEMP/fbmn-prisma-cli/platform-provision.mjs"
+          cp scripts/{platform-provision,platform-provision-state,platform-runtime-proof}.mjs "$RUNNER_TEMP/fbmn-prisma-cli/"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/platform-provision.mjs"
