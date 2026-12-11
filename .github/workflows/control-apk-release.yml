@@ -1,0 +1,62 @@
+name: FBMN Control signed APK production
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  issues: read
+  checks: read
+jobs:
+  authorize:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository_id == '1489891113' && github.repository_owner_id == '301684921' && github.actor_id == '301684921' && (github.event.comment.body == format('/apk bootstrap control {0}', github.sha) || github.event.comment.body == format('/apk publish control {0}', github.sha))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify existing protected main-only policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FBMN_POLICY_READ_TOKEN: ${{ secrets.FBMN_POLICY_READ_TOKEN }}
+        run: python3 scripts/first-schema-policy.py
+      - name: Require exact successful main CI and integration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node --input-type=module -e 'import{verifyMainCi}from"./scripts/prisma-service-prepare.mjs";await verifyMainCi(process.env,"fbmn-control")'
+  release:
+    needs: authorize
+    concurrency:
+      group: fbmn-control-apk-production
+      cancel-in-progress: false
+    environment: fbmn-instance-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+      checks: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Recheck protected main-only policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FBMN_POLICY_READ_TOKEN: ${{ secrets.FBMN_POLICY_READ_TOKEN }}
+        run: python3 scripts/first-schema-policy.py
+      - name: Bootstrap durable signer or sign exact CI artifact and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 mobile/scripts/control_release.py production
