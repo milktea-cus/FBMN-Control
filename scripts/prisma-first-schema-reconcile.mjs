@@ -10,11 +10,23 @@ import {pathToFileURL} from 'node:url';
 import {context,credential} from './prisma-inventory.mjs';
 import {pinFor,verifyMainCi} from './prisma-service-prepare.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
+import {previousControl,verifyLiveApiService} from './production-api-service.mjs';
 const require=(ok,code)=>{if(!ok)throw Error(code);};
 const ok=value=>({isOk:()=>true,isErr:()=>false,value});
 const failed=()=>({isOk:()=>false,isErr:()=>true});
 const projectMatches=(value,pin)=>value===pin.id||value==='proj_'+pin.id;
-const noLive=(row,pin,name)=>row?.id===pin.serviceId&&row.name===name&&row.region?.id==='ap-southeast-1'&&row.latestDeploymentId===null&&row.appEndpointDomain===null;
+const exactApp=(row,pin,name)=>row?.id===pin.serviceId&&row.name===name&&row.region?.id==='ap-southeast-1';
+const noLive=(row,pin,name)=>exactApp(row,pin,name)&&row.latestDeploymentId===null&&row.appEndpointDomain===null;
+function verifiedPredecessor(row,pin,name){
+ if(noLive(row,pin,name))return null;
+ require(name==='fbmn-control'&&exactApp(row,pin,name),'version_stop_refused');
+ try{
+  // Reuse the same exact provider-origin and live-ID validation as deployment.
+  verifyLiveApiService({...row,region:row.region.id,projectId:'proj_'+pin.id},
+    {id:pin.serviceId,projectId:'proj_'+pin.id,name,region:'ap-southeast-1'},previousControl);
+ }catch{throw Error('version_stop_refused');}
+ return previousControl.id;
+}
 export async function reconcileVersion(name,id,token,request=fetch,options={}){
  const pin=pinFor(name);
  require(typeof id==='string'&&/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(id),'version_id_invalid');
@@ -45,17 +57,20 @@ export async function reconcileVersion(name,id,token,request=fetch,options={}){
  const main=branches.filter(row=>row?.gitName==='main');
  require(main.length===1&&main[0].id===pin.branchId&&main[0].role==='production','production_branch_mismatch');
  const services=await list('/v1/apps',{projectId:project,branchGitName:'main'});
- require(services.length===1&&noLive(services[0],pin,name)&&services[0].branchId===pin.branchId,'version_stop_refused');
+ require(services.length===1&&services[0].branchId===pin.branchId,'version_stop_refused');
+ const expectedLive=verifiedPredecessor(services[0],pin,name);
+ require(id!==expectedLive,'version_stop_refused');
  const versions=await list('/v1/apps/'+pin.serviceId+'/deployments');
  require(versions.filter(v=>v?.id===id&&v.serviceId===pin.serviceId).length===1,'version_ownership_mismatch');
  // The existing cleanup helper retries the first detail read, verifies exact
- // ownership and no live deployment, and polls stopped status. Adapter is
+ // ownership and unchanged live predecessor (or no live deployment), and polls stopped status. Adapter is
  // restricted to the one verified app and version.
  const sdk={
   async showApp({appId}){
    require(appId===pin.serviceId,'version_stop_refused');
    const {data}=await get('/v1/apps/'+appId);
-   require(noLive(data,pin,name)&&projectMatches(data.projectId,pin),'version_stop_refused');
+   require(projectMatches(data?.projectId,pin)&&data.branchId===pin.branchId&&
+     verifiedPredecessor(data,pin,name)===expectedLive&&id!==expectedLive,'version_stop_refused');
    return ok({id:data.id,latestDeploymentId:data.latestDeploymentId});
   },
   async showDeployment({deploymentId}){
@@ -74,7 +89,7 @@ export async function reconcileVersion(name,id,token,request=fetch,options={}){
    catch{return failed();}
   }
  };
- await stopOwnedVersion(sdk,id,pin.serviceId,options);
+ await stopOwnedVersion(sdk,id,pin.serviceId,{...options,expectedLive});
  await sdk.showApp({appId:pin.serviceId});
  return {serviceId:pin.serviceId,deploymentId:id,versionStopped:true,schemaState:'UNKNOWN',productionAuthorized:false};
 }

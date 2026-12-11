@@ -28,3 +28,5 @@ export function verifyLiveApiService(service,expected,live){
   need(typeof domain==='string'&&providerDomain(domain)&&
     new URL(domain.startsWith('https://')?domain:'https://'+domain).origin===live.origin,'deployment_origin_invalid');
 }
+
+export const previousControl=Object.freeze({id:'cpv_z7mi83eh0a2z2v8thvd5m50v',origin:'https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build',sourceSha:'7dc931ed1b85cc0d41ea8d81ef41af1a85d0b8bb'});

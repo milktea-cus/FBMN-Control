@@ -10,7 +10,7 @@ import {context,credential,cliResult,workspace,platformCliPath,rows} from './pri
 import {prepare,pinFor,verifyMainCi} from './prisma-service-prepare.mjs';
 import {validatePlan} from './first-schema-core.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
-import {verifyInitialApiService,verifyLiveApiService} from './production-api-service.mjs';
+import {verifyInitialApiService,verifyLiveApiService,previousControl} from './production-api-service.mjs';
 const need=(ok:unknown,code:string)=>{if(!ok)throw Error(code);};
 const sleep=(ms:number)=>new Promise(r=>setTimeout(r,ms));
 // Independently observed successful schema receipts and stopped versions.
@@ -18,7 +18,6 @@ const initialized={
  'fbmn-control':{id:'cpv_f3ieej0aiccnr5u5zmhejkhi',schema:'f94d5551748476e3079d4f23815332000de680d32a759fb73430ebb034bdaa1b'},
  'fbmn-order':{id:'cpv_q1jo8vhwwnkwxcotg6e22i62',schema:'33ee840fd3b00a0f568d51b8921e4161d11969c0fdb630295eb560bacdc477fd'}
 };
-const previousControl={id:'cpv_z7mi83eh0a2z2v8thvd5m50v',origin:'https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build',sourceSha:'7dc931ed1b85cc0d41ea8d81ef41af1a85d0b8bb'};
 const origin=(value:unknown)=>{
  need(typeof value==='string','deployment_origin_invalid');
  const raw=value as string,u=new URL(raw.startsWith('https://')?raw:'https://'+raw);
