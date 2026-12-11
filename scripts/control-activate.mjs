@@ -9,7 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {context,workspace,cliResult,rows,platformCliPath} from './prisma-inventory.mjs';
 import {prepare,pinFor,verifyMainCi} from './prisma-service-prepare.mjs';
 import {validatePlan} from './first-schema-core.mjs';
-import {verifyLiveApiService} from './production-api-service.mjs';
+import {verifyLiveApiService,previousControl} from './production-api-service.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 import {configurationDigest} from './platform-runtime-proof.mjs';
 import {parseReceipts} from './platform-provision-state.mjs';
@@ -46,11 +46,23 @@ export function verifyRoleReceipt(raw,key){
  need(configurationDigest(x.name,{FBMN_RESOLVER_LOOKUP_KEY:key},x.configuration.salt)===x.configuration.digest,'activation_role_key');
  return x.configuration;
 }
-export function validateHistory(history,live,record){
+export function validateHistory(history,live,record,allowRetired=false){
  const allowed=[old.id,record.recovery,record.business].filter(Boolean);
- need(allowed.includes(live)&&Array.isArray(history)&&history.length<=1000&&new Set(history.map(x=>x.id)).size===history.length&&
- history.every(v=>version(v.id)&&(v.serviceId===undefined||v.serviceId===pin.serviceId)&&typeof v.status==='string'&&(v.status==='stopped'||allowed.includes(v.id)))&&
- history.some(v=>v.id===live&&v.status!=='stopped'),'activation_version_conflict');
+ // The previous auth-only version was promoted away from by the successful
+ // run 48762559105. That driver did not stop the replaced version. It is the
+ // only extra non-live version eligible for a stop-only reconciliation.
+ const canReconcile=allowRetired&&live===old.id&&!record.recovery&&!record.business;
+ const shape=Array.isArray(history)&&history.length<=1000&&history.every(v=>v&&version(v.id)&&(v.serviceId===undefined||v.serviceId===pin.serviceId)&&typeof v.status==='string')&&new Set(history.map(x=>x.id)).size===history.length;
+ need(shape,'activation_version_conflict');
+ const active=history.filter(v=>v.status!=='stopped');
+ const retired=active.filter(v=>v.id===previousControl.id);
+ const unknown=active.filter(v=>!allowed.includes(v.id)&&!(canReconcile&&v.id===previousControl.id));
+ if(!allowed.includes(live)||!active.some(v=>v.id===live)||unknown.length){
+  // Only verified public deployment identifiers and fixed classifications.
+  console.info('FBMN activation history conflict '+JSON.stringify({live:version(live)?live:'invalid',active:active.map(v=>({id:v.id,kind:allowed.includes(v.id)?'expected':v.id===previousControl.id?'retired-auth':'unknown'}))}));
+  throw Error('activation_version_conflict');
+ }
+ return canReconcile?retired.map(v=>v.id):[];
 }
 async function gh(path,token,method='GET',body){
  const response=await fetch(api+path,{method,redirect:'error',signal:AbortSignal.timeout(20000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json',...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
@@ -123,18 +135,30 @@ async function main(env){
   const cli=platformCliPath(env.RUNNER_TEMP),call=(args,extra={})=>spawnSync('bun',[cli,...args],{cwd:temp,env:{...child,...extra},encoding:'utf8',timeout:90000,maxBuffer:4*1024*1024});
   const read=(args,phase)=>cliResult(call(args),phase);
   const service={id:pin.serviceId,projectId:'proj_'+pin.id,name,region:'ap-southeast-1'};
-  async function current(){
+  async function current(allowRetired=false){
    const app=await getApp(pin.serviceId),live=app.latestDeploymentId;
    verifyLiveApiService(app,service,{id:live,origin:old.origin});
    const history=await sdk.listDeployments({appId:pin.serviceId});need(history.isOk(),'activation_version_read');
-   validateHistory(history.value,live,record);
+   const retired=validateHistory(history.value,live,record,allowRetired);
    const verified=await prepare(name,read,{id:live,origin:old.origin});need(canonical(verified.projectId)===pin.id,'activation_target');
-   return {live,history:history.value};
+   return {live,history:history.value,retired};
   }
-  const before=await current();
+  let before=await current(true);
   const modeFor=id=>id===record.business?'business':id===record.recovery?'recovery':'old';
   const sourceFor=id=>id===old.id?old.sourceSha:env.GITHUB_SHA;
   await probe(old.origin,sourceFor(before.live),modeFor(before.live)==='business',key);
+  if(before.retired.length){
+   // Exact stable successor and independent service/branch proof precede
+   // any stop. Never stop unknown or current live versions.
+   await verifyMainCi(env,name);
+   for(const id of before.retired){
+    await stopOwnedVersion(sdk,id,pin.serviceId,{expectedLive:old.id});
+    console.log('FBMN retired Control auth version stopped '+id);
+   }
+   before=await current();
+   need(before.live===old.id,'activation_predecessor');
+   await probe(old.origin,old.sourceSha,false,key);
+  }
   // No replacement of unknown provider variables. Existing values must match
   // the guarded activation entrypoint or the candidate refuses startup.
   const vars=()=>rows(read(['project','env','list','--project',service.projectId,'--role','production','--json'],'productionVariables'),'variables').map(v=>v.name??v.key);
