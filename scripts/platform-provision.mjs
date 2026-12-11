@@ -69,7 +69,7 @@ export function authorizeContext(env,event){
 }
 async function request(base,path,token,method='GET',body=undefined,fetcher=fetch){
  // Callers supply fixed provider bases and reviewed paths only.
- need([prismaBase,tursoBase,githubBase].includes(base)&&path.startsWith('/')&&!path.startsWith('//')&&validToken(token),'invalid_provider_request');
+ need([prismaBase,tursoBase,githubBase].includes(base)&&(path.startsWith('/')||base===githubBase&&path==='')&&!path.startsWith('//')&&validToken(token),'invalid_provider_request');
  let response;
  try{response=await fetcher(base+path,{method,redirect:'error',signal:AbortSignal.timeout(30000),headers:{Authorization:'Bearer '+token,Accept:'application/json',...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});}
  catch{throw Error('provider_network_failed');}
@@ -114,7 +114,7 @@ async function fcmValidate(raw){
 async function main(env){
  const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));authorizeContext(env,event);await verifyMainCi(env,'fbmn-control');
  const pt=env.FBMN_PRISMA_PROVISION_TOKEN,tt=env.FBMN_TURSO_PLATFORM_TOKEN,gt=env.FBMN_GITHUB_CONFIG_TOKEN;
- const [projects,databases,ghEnv,names,groups]=await Promise.all([listProjects(pt),listDb(tt),request(githubBase,'/',gt),listSecrets(gt),request(tursoBase,'/groups',tt)]);
+ const [projects,databases,ghEnv,names,groups]=await Promise.all([listProjects(pt),listDb(tt),request(githubBase,'',gt),listSecrets(gt),request(tursoBase,'/groups',tt)]);
  // Verify known targets first; never use another workspace or organization.
  for(const n of Object.keys(existing)){selectProject(projects,n);selectDb(databases,n);}
  need(ghEnv.name===environment&&ghEnv.deployment_branch_policy?.custom_branch_policies===true,'github_environment_mismatch');
@@ -123,6 +123,17 @@ async function main(env){
  need(required.every(k=>names.has(k)),'provision_credentials_missing');
  await fcmValidate(env.FBMN_CUSTOMER_FCM_SERVICE_ACCOUNT);
  const found=Object.fromEntries(roles.map(n=>[n,selectProject(projects,n,true)]));
+ const receiptName='FBMN_PLATFORM_ROLES_RECEIPT';
+ async function readReceipt(){
+  let r;
+  try{r=await request(githubBase,'/variables/'+receiptName,gt);}
+  catch(e){if(e.message==='github_http_404')return {};throw e;}
+  need(r.name===receiptName&&typeof r.value==='string'&&r.value.length<=8192,'role_receipt_invalid');
+  const v=JSON.parse(r.value);need(v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>roles.includes(k)),'role_receipt_invalid');
+  for(const [name,x] of Object.entries(v))need(x?.sourceSha===env.GITHUB_SHA&&x.name===name&&validId(x.projectId)&&/^br_[a-z0-9]+$/.test(x.branchId)&&/^cps_[a-z0-9]+$/.test(x.serviceId)&&/^cpv_[a-z0-9]+$/.test(x.deploymentId),'role_receipt_invalid');
+  return v;
+ }
+ let receipts=await readReceipt();
  const relayDb=selectDb(databases,'fbmn-relay',true),controlDb=selectDb(databases,'fbmn-control');
  const group=groups.groups?.find(x=>x.name===controlDb.group);
  need(group&&Array.isArray(group.locations)&&group.locations.some(x=>['aws-ap-southeast-1','ap-southeast-1'].includes(x)),'relay_group_mismatch');
@@ -135,6 +146,14 @@ async function main(env){
   const call=(args,extra={})=>spawnSync('bun',[cli,...args],{cwd:dir,env:{...base,PRISMA_SERVICE_TOKEN:pt,PRISMA_WORKSPACE_ID:workspace,...extra},encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024});
   const read=(args,phase)=>rows(cliResult(call(args),phase),phase);
   const mutate=(args,extra={})=>{const r=call(args,extra);need(r.status===0,'prisma_mutation_failed');};
+  async function saveReceipt(name,value){
+   const current=await readReceipt();
+   need(JSON.stringify(current)===JSON.stringify(receipts),'role_receipt_changed');
+   const next={...receipts,[name]:value},raw=JSON.stringify(next);
+   const r=spawnSync('gh',['variable','set',receiptName,'--repo',repo,'--env',environment,'--body',raw],{cwd:dir,env:{...base,GH_TOKEN:gt,GH_HOST:'github.com'},encoding:'utf8',timeout:30000,maxBuffer:65536});
+   need(r.status===0,'github_receipt_write_failed');
+   const after=await readReceipt();need(JSON.stringify(after)===raw,'github_receipt_readback_failed');receipts=after;
+  }
   const vars=(id,role='production')=>read(['project','env','list','--project',id,'--role',role,'--json'],'variables');
   const branchList=id=>read(['branch','list','--project',id,'--json'],'branches');
   const serviceList=id=>read(['service','list','--project',id,'--branch','main','--json'],'services');
@@ -143,7 +162,14 @@ async function main(env){
    need(branches.length<=1&&branches.every(b=>b.name==='main'&&b.role==='production'&&/^br_[a-z0-9]+$/.test(b.id)),'role_branch_conflict');
    const services=branches.length?serviceList(p.id):[];
    need(services.length<=1&&services.every(s=>s.name===name&&/^cps_[a-z0-9]+$/.test(s.id)&&s.region===region),'role_service_conflict');
-   need(services.every(s=>s.liveVersionId==null&&s.liveUrl==null),'role_already_live_needs_adoption');
+   for(const service of services){
+    if(service.liveVersionId==null)need(service.liveUrl==null,'role_service_conflict');
+    else{
+     const record=receipts[name];
+     need(record&&canonical(record.projectId)===canonical(p.id)&&record.branchId===branches[0].id&&record.serviceId===service.id&&record.deploymentId===service.liveVersionId,'role_already_live_needs_adoption');
+     publicOrigin(service.liveUrl);
+    }
+   }
    const allowed=name==='fbmn-resolver'?resolverVars:relayVars;
    const present=roleVariables(vars(p.id),allowed);
    need(vars(p.id,'preview').length===0,'role_preview_variables_conflict');
@@ -188,7 +214,16 @@ async function main(env){
   const require=createRequire(join(relayPackage,'package.json'));
   const dbClient=require('@libsql/client/web').createClient({url:'libsql://'+relayHost,authToken:env.FBMN_RELAY_DB_AUTH_TOKEN});
   try{const result=await dbClient.execute('SELECT count(*) AS n FROM sqlite_schema');
-   need(Number(result.rows[0]?.n)===0,'relay_database_not_empty_requires_adoption');}
+   const count=Number(result.rows[0]?.n);
+   if(count!==0){
+    // Recover a failed first deployment that initialized exactly the reviewed
+    // schema but never served traffic. Never migrate an adopted database.
+    const wanted=JSON.parse(readFileSync(join(relayPackage,'schema.json'),'utf8')).schema;
+    need(Array.isArray(wanted)&&wanted.every(x=>['table','index'].includes(x.type)&&/^relay_[a-z_]+$/.test(x.name)),'relay_schema_refused');
+    const actual=(await dbClient.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE substr(name,1,7) != 'sqlite_' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 ELSE 1 END,name")).rows.map(({type,name,tbl_name,sql})=>({type,name,tbl_name,sql}));
+    need(JSON.stringify(actual)===JSON.stringify(wanted),'relay_database_not_empty_requires_adoption');
+    for(const table of wanted.filter(x=>x.type==='table'))need(Number((await dbClient.execute('SELECT count(*) AS n FROM '+table.name)).rows[0]?.n)===0,'relay_database_not_empty_requires_adoption');
+   }}
   finally{dbClient.close();}
   const {ComputeClient,PreBuilt}=await import('@prisma/compute-sdk');
   const {createManagementApiClient}=await import('@prisma/management-api-sdk');
@@ -247,7 +282,15 @@ async function main(env){
    need(state.branches.length===1&&state.services.length===1,'role_service_readback_failed');
    const service=state.services[0],branch=state.branches[0];
    const app=await sdk.showApp({appId:service.id});
-   need(app.isOk()&&app.value.id===service.id&&canonical(app.value.projectId)===canonical(p.id)&&app.value.name===name&&app.value.region===region&&app.value.latestDeploymentId==null,'role_service_identity_mismatch');
+   need(app.isOk()&&app.value.id===service.id&&canonical(app.value.projectId)===canonical(p.id)&&app.value.name===name&&app.value.region===region&&(app.value.latestDeploymentId??null)===(service.liveVersionId??null),'role_service_identity_mismatch');
+   if(service.liveVersionId!=null){
+    need(Object.keys(values[name]).every(k=>state.present.has(k)),'role_variables_readback_failed');
+    const origin=publicOrigin(app.value.appEndpointDomain);need(origin===publicOrigin(service.liveUrl),'role_live_readback_failed');
+    await probe(origin,name);
+    result.roles[name]={projectId:p.id,branchId:branch.id,serviceId:service.id,deploymentId:service.liveVersionId,origin,ready:true};
+    console.log('FBMN role reused '+JSON.stringify({name,...result.roles[name]}));
+    continue;
+   }
    const history=await sdk.listDeployments({appId:service.id});need(history.isOk()&&history.value.every(x=>x.status==='stopped'),'role_version_conflict');
    await addVars(p.id,values[name],name==='fbmn-resolver'?resolverVars:relayVars);
    const appPath=resolve(env.RUNNER_TEMP,'fbmn-production-api',name==='fbmn-resolver'?'resolver':'relay');
@@ -264,6 +307,7 @@ async function main(env){
     await verifyMainCi(env,'fbmn-control');
     const before=await sdk.showApp({appId:service.id});
     need(before.isOk()&&before.value.latestDeploymentId==null&&canonical(before.value.projectId)===canonical(p.id),'role_version_conflict');
+    await saveReceipt(name,{name,sourceSha:env.GITHUB_SHA,projectId:p.id,branchId:branch.id,serviceId:service.id,deploymentId:id});
     promoting=true;const promoted=await sdk.promote({appId:service.id,deploymentId:id,timeoutSeconds:120,signal:AbortSignal.timeout(150000)});
     need(promoted.isOk(),'role_promotion_unknown');
     const live=await sdk.showApp({appId:service.id});
