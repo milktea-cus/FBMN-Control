@@ -92,8 +92,13 @@ void main() {
   testWidgets('filter applies typed query and resets pagination, refresh retains both', (tester) async {
     final client = HomeClient();
     await home(tester, client);
+    // ensureVisible alone does not account for the floating Add NPP button.
+    // Use the list's bottom clearance, as a user would, before tapping.
+    await tester.drag(find.byKey(const ValueKey('registry-list')), const Offset(0, -160));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Trang sau'));
-    await tester.tap(find.text('Trang sau'));
+    expect(find.text('Trang sau').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Trang sau').hitTestable());
     await tester.pumpAndSettle();
     expect(client.requests.last['offset'], 50);
     final search = find.byKey(const ValueKey('registry-search-field'));
