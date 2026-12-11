@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {context,workspace,cliResult,rows,platformCliPath} from './prisma-inventory.mjs';
-import {verifyMainCi} from './prisma-service-prepare.mjs';
+import {pinFor,verifyMainCi} from './prisma-service-prepare.mjs';
 import {roleKeys,configurationDigest} from './platform-runtime-proof.mjs';
 import {parseReceipts,roleArtifactDigest,verifyReceiptConfiguration,roleHistory,resumeCandidate} from './platform-provision-state.mjs';
 const region='ap-southeast-1',org='milktea',repo='milktea-cus/FBMN-Control',environment='fbmn-instance-production';
@@ -39,10 +39,35 @@ export function selectProject(all,name,optional=false){
  const matches=all.filter(p=>projectWorkspace(p)===workspace&&(p.name?.toLowerCase()===name||p.logicalId?.toLowerCase()===name));
  need(matches.length<=1,'project_ambiguous');
  if(!matches.length){need(optional&&roles.includes(name),'existing_project_missing');return null;}
- const p=matches[0];need(p.name===name&&validId(p.id)&&p.defaultRegion===region,'project_identity_mismatch');
- if(Object.hasOwn(existing,name))need(canonical(p.id)===existing[name],'existing_project_mismatch');
- else need(!Object.values(existing).includes(canonical(p.id)),'project_alias');
+ const p=matches[0];
+ need(p.name===name,'project_name_mismatch');
+ need(validId(p.id),'project_id_invalid');
+ if(Object.hasOwn(existing,name)){
+  // A project default is only a fallback for new resources, not the region of
+  // an already deployed Compute service. Keep the exact project/workspace pin
+  // and verify the existing service itself before any provisioning writes.
+  need(canonical(p.id)===existing[name],'existing_project_mismatch');
+ }else{
+  need(!Object.values(existing).includes(canonical(p.id)),'project_alias');
+  need(p.defaultRegion===region,'project_region_mismatch');
+ }
  return p;
+}
+export async function verifyExistingServices(projects,sdk){
+ const proofs=[];
+ for(const name of Object.keys(existing)){
+  const project=selectProject(projects,name),pin=pinFor(name);
+  const result=await sdk.showApp({appId:pin.serviceId});
+  need(result.isOk(),'existing_service_read_failed');
+  const service=result.value;
+  need(service?.id===pin.serviceId&&canonical(service.projectId)===existing[name]&&service.name===name,'existing_service_identity_mismatch');
+  need(service.region===region,'existing_service_region_mismatch');
+  // Only allowlisted public metadata is logged, never a provider row.
+  const defaultRegion=project.defaultRegion;
+  proofs.push({name,projectId:project.id,serviceId:service.id,serviceRegion:service.region,
+   projectDefaultRegion:defaultRegion==null?'unset':typeof defaultRegion==='string'&&/^[a-z0-9-]{1,40}$/.test(defaultRegion)?defaultRegion:'invalid'});
+ }
+ return proofs;
 }
 export function selectDb(all,name,optional=false){
  need(Array.isArray(all)&&all.length<=1000&&['fbmn-order','fbmn-control','fbmn-relay'].includes(name),'invalid_inventory');
@@ -153,6 +178,7 @@ async function main(env){
   const {ComputeClient,PreBuilt}=await import('@prisma/compute-sdk');
   const {createManagementApiClient}=await import('@prisma/management-api-sdk');
   const sdk=new ComputeClient(createManagementApiClient({token:pt}));
+  console.log('FBMN existing services verified '+JSON.stringify(await verifyExistingServices(projects,sdk)));
   const packageFor=name=>resolve(env.RUNNER_TEMP,'fbmn-production-api',name==='fbmn-resolver'?'resolver':'relay');
   const artifacts=Object.fromEntries(roles.map(name=>[name,roleArtifactDigest(packageFor(name))]));
   async function inspectRole(p,name){
