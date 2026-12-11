@@ -76,7 +76,7 @@ def github(path):
                                 env=child, capture_output=True, text=True, check=True, timeout=30)
     except subprocess.CalledProcessError as error:
         # gh's stderr may contain provider data. Extract only the HTTP status.
-        status = re.search(r"\\(HTTP ([1-5][0-9]{2})\\)", error.stderr or "")
+        status = re.search(r"\(HTTP ([1-5][0-9]{2})\)", error.stderr or "")
         raise PolicyDiagnostic(label + ": HTTP " + (status[1] if status else "unknown")) from None
     except subprocess.TimeoutExpired:
         raise PolicyDiagnostic(label + ": timeout") from None
@@ -87,8 +87,6 @@ def github(path):
     except ValueError:
         raise PolicyDiagnostic(label + ": invalid_api_json") from None
     print("FBMN policy read: " + label + " OK", flush=True)
-    if label == "environment" and isinstance(value, dict) and type(value.get("id")) is int:
-        print("FBMN environment ID: " + str(value["id"]), flush=True)
     return value
 
 
@@ -140,8 +138,15 @@ def safe_error(error):
         return str(error)
     if isinstance(error, json.JSONDecodeError):
         return "invalid_json"
-    if isinstance(error, ValueError) and str(error) in SAFE_ERRORS:
-        return str(error)
+    if isinstance(error, ValueError):
+        message = str(error)
+        # Order's manifest.require prefixes its constant validation labels.
+        # Strip only that exact prefix, then apply the same fixed allowlist.
+        prefix = "Invalid or untrusted instance field: "
+        if message.startswith(prefix):
+            message = message[len(prefix):]
+        if message in SAFE_ERRORS:
+            return message
     return "invalid_response_or_policy_shape"
 
 def policy_target(repo_name, spec, root):
