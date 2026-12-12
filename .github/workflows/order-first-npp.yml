@@ -60,5 +60,6 @@ jobs:
           FBMN_ORDER_WEB_PUSH_VAPID_JWK: ${{ secrets.FBMN_ORDER_WEB_PUSH_VAPID_JWK }}
         run: |
           set -euo pipefail
-          cp scripts/{order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
+          cp scripts/{order-commissioning-resume.mjs,order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
+          bun "$RUNNER_TEMP/fbmn-prisma-cli/order-commissioning-resume.mjs"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/order-handoff.mjs"
