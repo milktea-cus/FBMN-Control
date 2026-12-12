@@ -108,7 +108,10 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     const resume=await registry.enqueue(aa.id,{type:"RESUME",payload:{expectedAccessRevision:1}},actor);
     await ack(aa,resume);await assert.rejects(route(aa.id,"ACTIVATE"),expect(409));
     await hb(aa,2,false,2,own);await route(aa.id,"ACTIVATE");
-    const invite=async(n:typeof aa,ownerId:string)=>call(n,"customer-invite",{ownerId});
+    const invite=async(n:typeof aa,ownerId:string)=>{
+      const response=await call(n,"customer-invite",{ownerId});
+      assert.ok("invite" in response);return response;
+    };
     assert.deepEqual((await invite(aa,own.id)).invite,{code:a.route.code,revision:1,link:"https://links.example.com/npp/"+a.route.code});
     assert.equal((await invite(aa,"wrong-owner")).invite,null);
     assert.equal((await invite(bb,existing.id)).invite,null);
