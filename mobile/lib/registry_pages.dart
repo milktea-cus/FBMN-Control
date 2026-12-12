@@ -243,7 +243,7 @@ class _CreatePageState extends State<CreatePage>{
     try{
       final inv=<String,dynamic>{for(final k in requiredInventory)k:numericInventory.contains(k)?int.parse(fields[k]!.text.trim()):fields[k]!.text.trim()};
       final id=fields['instanceId']!.text.trim(),ref=fields['verificationRef']!.text.trim(),logo=fields['logoKey']!.text.trim(),contact=fields['contact']!.text.trim();
-      if(!await confirm(context,'Tạo hồ sơ NPP độc lập','Chỉ tạo registry và mã định tuyến PENDING. Không tạo repo, DB, tài khoản hay kích hoạt NPP.'))return;
+      if(!await confirm(context,'Tạo hồ sơ NPP độc lập','Chỉ tạo hồ sơ quản lý và mã nhà phân phối chờ kích hoạt. Không tạo repo, DB, tài khoản hay kích hoạt NPP.'))return;
       if(!mounted||!await ensureFresh(context,widget.session)||!mounted)return;
       final r=await widget.session.call('create',{'instanceId':id,'inventory':inv,'verificationRef':ref,'logoKey':logo.isEmpty?null:logo,'contact':contact.isEmpty?null:contact});
       if(!mounted)return;
@@ -281,7 +281,7 @@ class _DetailPageState extends State<DetailPage>{
   bool busy=false,loading=true,uncertain=false;
   String? error;
   int tab=0,detailSerial=0;
-  static const tabs=['Tổng quan','Owner','Định tuyến','Hạ tầng','Phát hành','Backup & log'];
+  static const tabs=['Tổng quan','Owner','Mã NPP','Hạ tầng','Phát hành','Backup & log'];
   static const tools=NativeTools();
   static const linkOrigin=String.fromEnvironment('FBMN_LINK_ORIGIN');
   @override void initState(){super.initState();unawaited(load());}
@@ -357,7 +357,7 @@ class _DetailPageState extends State<DetailPage>{
     try{
       final bytes=await tools.qr(link);
       if(bytes==null||!mounted)return;
-      await showDialog<void>(context:context,builder:(c)=>AlertDialog(title:const Text('QR mời Customer'),content:Column(mainAxisSize:MainAxisSize.min,children:[
+      await showDialog<void>(context:context,builder:(c)=>AlertDialog(title:const Text('QR mời khách hàng'),content:Column(mainAxisSize:MainAxisSize.min,children:[
         Image.memory(bytes,width:240,height:240),const SizedBox(height:8),SelectableText(link),
       ]),actions:[TextButton(onPressed:()=>Navigator.pop(c),child:const Text('Đóng')),
         FilledButton(onPressed:()async{try{await tools.shareQr(link);}catch(e){if(c.mounted)message(c,failureMessage(e));}},child:const Text('Chia sẻ PNG'))]));
@@ -404,15 +404,15 @@ class _DetailPageState extends State<DetailPage>{
       case 2:
         final link=latest==null?null:inviteLink(latest,linkOrigin);
         final share=link!=null&&data['actualPaused']==false&&data['desiredPaused']==false;
-        return [Section('Mã định tuyến Customer',[
-          InfoRow('Mã hiện tại',latest?['code']),InfoRow('Trạng thái',stateLabel(latest?['state'])),InfoRow('Revision',latest?['revision']),
+        return [Section('Mã nhà phân phối',[
+          InfoRow('Mã nhà phân phối',latest?['code']),InfoRow('Trạng thái',stateLabel(latest?['state'])),InfoRow('Revision',latest?['revision']),
           if(link!=null&&share)...[
             InfoRow('Link mời',link),action('Sao chép mã',()=>copy(display(latest!['code']))),
             action('Sao chép link',()=>copy(link)),action('Hiển thị / chia sẻ QR',()=>qr(link)),
-          ]else const Text('QR chỉ được chia sẻ khi route ACTIVE, NPP không tạm dừng và link khớp origin tin cậy của nền tảng.'),
-          action('Kích hoạt mã',()=>mutate('route',{'action':'ACTIVATE','expectedRevision':latest?['revision'],'expectedCode':latest?['code'],'expectedState':latest?['state']},'Kích hoạt mã','Máy chủ kiểm tra Owner, RESUME, ACK, heartbeat và manifest.'),allow:latest?['state']=='PENDING'&&online&&canCommand),
-          action('Đổi mã',()=>mutate('route',{'action':'ROTATE','expectedRevision':latest?['revision'],'expectedCode':latest?['code'],'expectedState':latest?['state']},'Đổi mã định tuyến','Mã cũ bị thu hồi vĩnh viễn. Mã mới ở trạng thái PENDING.')),
-          action('Thu hồi mã',()=>mutate('route',{'action':'REVOKE','expectedRevision':latest?['revision'],'expectedCode':latest?['code'],'expectedState':latest?['state']},'Thu hồi mã','Mã cũ không dùng lại được. Customer đã lưu route có thể còn TTL; khóa nghiệp vụ thực tế tại NPP bằng PAUSE.'),allow:latest!=null&&latest['state']!='REVOKED'),
+          ]else const Text('Chỉ chia sẻ QR khi mã đã kích hoạt, NPP không tạm dừng và link mời hợp lệ.'),
+          action('Kích hoạt mã',()=>mutate('route',{'action':'ACTIVATE','expectedRevision':latest?['revision'],'expectedCode':latest?['code'],'expectedState':latest?['state']},'Kích hoạt mã','Hệ thống kiểm tra chủ NPP, trạng thái hoạt động, kết nối và cấu hình trước khi kích hoạt mã.'),allow:latest?['state']=='PENDING'&&online&&canCommand),
+          action('Đổi mã',()=>mutate('route',{'action':'ROTATE','expectedRevision':latest?['revision'],'expectedCode':latest?['code'],'expectedState':latest?['state']},'Đổi mã nhà phân phối','Mã cũ bị thu hồi vĩnh viễn. Mã mới chờ kích hoạt.')),
+          action('Thu hồi mã',()=>mutate('route',{'action':'REVOKE','expectedRevision':latest?['revision'],'expectedCode':latest?['code'],'expectedState':latest?['state']},'Thu hồi mã','Mã cũ không dùng lại được. Khách hàng đã kết nối có thể tiếp tục truy cập đến khi hết hạn lưu kết nối. Muốn ngừng toàn bộ nghiệp vụ, hãy tạm dừng NPP.'),allow:latest!=null&&latest['state']!='REVOKED'),
         ]),Section('Lịch sử mã',[for(final r in routes)InfoRow(stateLabel(r['state']),r['code'])])];
       case 3:
         final console=jsonMap(data['console']);
