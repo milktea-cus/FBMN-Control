@@ -16,7 +16,7 @@ jobs:
       cancel-in-progress: false
     environment: fbmn-instance-production
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -60,5 +60,5 @@ jobs:
           FBMN_ORDER_WEB_PUSH_VAPID_JWK: ${{ secrets.FBMN_ORDER_WEB_PUSH_VAPID_JWK }}
         run: |
           set -euo pipefail
-          cp scripts/{order-handoff.mjs,order-handoff-boot.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
+          cp scripts/{order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/order-handoff.mjs"

@@ -13,12 +13,13 @@ import {verifyLiveApiService} from './production-api-service.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 import {validatePlan} from './first-schema-core.mjs';
 import {makeHandoffProof} from './order-handoff-boot.mjs';
+import {parseOrderProbeOutput,orderProbeTimeoutMs} from './order-handoff-probe.mjs';
+import {readOrderLogs} from './order-handoff-logs.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 const repo='milktea-cus/FBMN-Control',environment='fbmn-instance-production',name='fbmn-order';
 const api='https://api.github.com/repos/'+repo+'/environments/'+environment;
 const receiptName='FBMN_ORDER_ACTIVATION_RECEIPT';
 const need=(ok,code)=>{if(!ok)throw Error(code);};
-const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const version=id=>typeof id==='string'&&/^cpv_[a-z0-9]+$/.test(id);
 const secret=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v)&&Buffer.from(v,'base64url').toString('base64url')===v;
 const edge=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -72,33 +73,16 @@ async function gh(path,token,method='GET',body){
  need(r.ok,'order_github_http_'+r.status);
  if(method!=='GET'){await r.body?.cancel();return null;}return r.json();
 }
-async function status(base,path,headers={}){
- const r=await fetch(base+path,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json',...headers}});
- const value=r.headers.get('content-type')?.includes('application/json')?await r.json():null;
- if(value===null)await r.body?.cancel();
- return {status:r.status,value,revision:r.headers.get('x-tando-revision')};
-}
-async function probe(base,id,r,key){
- for(let i=0;i<25;i++){
-  try{
-   const ready=await status(base,'/readyz');
-   if(ready.status===200&&ready.value?.status==='ready'){
-    if(id===r.business){
-     const live=await status(base,'/healthz'),proof=await status(base,'/api/v1/release-check',
-       {Origin:p.pages,'X-Tando-Client':'web','X-Tando-Push-Edge':key});
-     const denied=await status(base,'/api/v1/release-check'),paused=await status(base,'/api/v1/me');
-     if(live.status===200&&live.revision===p.sourceSha&&proof.status===200&&
-       proof.value?.revision===p.sourceSha&&proof.value?.webPush==='ready'&&denied.status===403&&paused.status===503&&paused.value?.error==='npp_paused')return;
-    }else{
-     const proof=await status(base,'/api/v1/commissioning'),v=proof.value;
-     if(proof.status===200&&v?.status==='ready'&&v.instance===name&&
-       v.sourceSha===(id===p.oldId?p.oldSha:p.sourceSha)&&v.schemaSha256===p.schema&&v.businessEnabled===false)return;
-    }
-   }
-  }catch{}
-  await sleep(2000);
- }
- throw Error('order_readiness');
+function probe(base,id,r,key,env){
+ const mode=id===p.oldId?'old':id===r.business?'business':'recovery';
+ const input={base,mode,...(mode==='business'?{key}:{})};
+ const checked=spawnSync('node',[new URL('./order-handoff-probe.mjs',import.meta.url).pathname],{
+  env:{PATH:env.PATH,HOME:env.RUNNER_TEMP,CI:'true'},input:JSON.stringify(input),encoding:'utf8',timeout:orderProbeTimeoutMs(mode),maxBuffer:16384
+ });
+ const result=parseOrderProbeOutput(checked.stdout);
+ console.log('FBMN Order readiness '+JSON.stringify({version:id,location:base===p.origin?'live':'candidate',
+  ...(result??{attempts:0,status:0,kind:'child',stage:'input'})}));
+ need(checked.status===0&&result?.kind==='ready','order_readiness');
 }
 function candidateOrigin(value){
  need(typeof value==='string','order_candidate_origin');
@@ -189,7 +173,7 @@ async function main(env){
    }
   }
   const wanted=desiredVariables(keys,relay);
-  await probe(p.origin,live,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY);
+  probe(p.origin,live,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);
   await recheck();
   if(mode==='prepare'){
    for(const [k] of credentials)if(!retained.has(k)){
@@ -204,7 +188,7 @@ async function main(env){
   existing=names();need(Object.keys(wanted).every(k=>existing.has(k)),'order_variables');
   async function advance(field,predecessor){
    let now=await current();
-   if(now===record[field]){await probe(p.origin,now,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY);return;}
+   if(now===record[field]){probe(p.origin,now,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);return;}
    need(now===predecessor,'order_predecessor');
    let id=record[field];
    if(!id){
@@ -221,12 +205,22 @@ async function main(env){
    }
    const detail=await sdk.showDeployment({deploymentId:id});
    need(detail.isOk()&&detail.value.id===id&&detail.value.serviceId===p.serviceId&&detail.value.status!=='stopped','order_candidate_identity');
-   await probe(candidateOrigin(detail.value.previewDomain),id,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY);
+   try{
+    probe(candidateOrigin(detail.value.previewDomain),id,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);
+   }catch(error){
+    // Re-read provider identity before any log request. Keep the retained
+    // candidate and stable live version intact; no blind replacement.
+    const same=await sdk.showDeployment({deploymentId:id});
+    if(same.isOk()&&same.value.id===id&&same.value.serviceId===p.serviceId){
+     console.log('FBMN Order retained candidate logs '+JSON.stringify({version:id,...await readOrderLogs(id,pt)}));
+    }
+    throw error;
+   }
    await recheck();now=await current();need(now===predecessor,'order_predecessor');
    const promoted=await sdk.promote({appId:p.serviceId,deploymentId:id,timeoutSeconds:120,signal:AbortSignal.timeout(150000)});
    need(promoted.isOk(),'order_promotion_unknown');
    need(await current()===id,'order_live_readback');
-   await probe(p.origin,id,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY);
+   probe(p.origin,id,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);
    await stopOwnedVersion(sdk,predecessor,p.serviceId,{expectedLive:id});
   }
   if(mode==='prepare'){
