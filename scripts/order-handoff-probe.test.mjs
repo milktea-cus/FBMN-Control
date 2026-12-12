@@ -110,3 +110,16 @@ test('terminal provider errors and incomplete pages never report a successful lo
  assert.equal(classifyOrderLogPage(log+'\n{"type":"terminal"',true).kind,'incomplete');
  assert.equal(classifyOrderLogPage(log+'\n{"type":"terminal","kind":"end"}\n',false).kind,'classified');
 });
+
+test('business upgrade requires explicitly expected revision, without changing recovery pins',async()=>{
+ const expectedRevision='c'.repeat(40),key='a'.repeat(64),input={base:fixture,mode:'business',key,expectedRevision};
+ const request=async(url,opts)=>{
+  if(url.endsWith('/readyz'))return reply({status:'ready'});
+  if(url.endsWith('/healthz'))return reply({status:'ok'},200,{'x-tando-revision':expectedRevision});
+  if(url.endsWith('/release-check'))return opts.headers['X-Tando-Push-Edge']?reply({revision:expectedRevision,webPush:'ready'}):reply({error:'forbidden'},403);
+  return reply({error:'npp_paused'},503);
+ };
+ assert.equal((await verifyOrderReadiness(input,{request,pause:async()=>{}})).kind,'ready');
+ assert.equal((await verifyOrderReadiness({...input,expectedRevision:p.sourceSha},{request,pause:async()=>{}})).stage,'health');
+ await assert.rejects(()=>verifyOrderReadiness({base:fixture,mode:'recovery',expectedRevision},{request}));
+});

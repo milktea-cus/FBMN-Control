@@ -54,8 +54,10 @@ class BootstrapPolicyTests(unittest.TestCase):
     def test_order_handoff_is_exact_control_main_owner_command(self):
         self.event["issue"] = {"number": 1, "state": "closed", "pull_request": {
             "url": "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1"}}
-        for command in ("/prepare fbmn order ", "/activate fbmn order "):
-            self.event["comment"]["body"] = command + self.env["GITHUB_SHA"]
+        for command in ("/prepare fbmn order " + self.env["GITHUB_SHA"],
+                        "/activate fbmn order " + self.env["GITHUB_SHA"],
+                        "/upgrade fbmn order " + self.env["GITHUB_SHA"] + " " + "b" * 40):
+            self.event["comment"]["body"] = command
             self.assertEqual(self.verify()["operation"], "order-handoff")
         self.event["comment"]["body"] += " extra"
         with self.assertRaises(ValueError):
