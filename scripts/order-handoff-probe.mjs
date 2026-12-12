@@ -45,7 +45,9 @@ async function readJson(base,path,headers,request){
   const r=await request(base+path,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(requestTimeoutMs),headers:{Accept:'application/json',...headers}});
   status=r.status;
   if(r.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json'){
-   await r.body?.cancel().catch(()=>{});return {status,kind:status===200?'content_type':'http'};
+   // The non-JSON status is enough; do not read an unbounded HTML body.
+   // An already failed response stream must still be classified as transport.
+   await r.body?.cancel();return {status,kind:status===200?'content_type':'http'};
   }
   reader=r.body?.getReader();if(!reader)return {status,kind:'json'};
   const chunks=[];let size=0;

@@ -42,6 +42,8 @@ test('retirement evidence counts every actual readiness 502, never mixed probe o
   async()=>reply({status:'ready'}),
   async()=>new Response(new ReadableStream({start(c){c.error(Error('fixture interrupted body'));}}),
    {status:502,headers:{'Content-Type':'application/json'}}),
+  async()=>new Response(new ReadableStream({start(c){c.error(Error('fixture interrupted HTML'));}}),
+   {status:502,headers:{'Content-Type':'text/html'}}),
   async()=>new Response('x'.repeat(4097),{status:502,headers:{'Content-Type':'application/json'}})
  ]){
   let attempts=0;
