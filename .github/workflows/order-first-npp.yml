@@ -50,6 +50,7 @@ jobs:
         run: |
           node --input-type=module -e 'import{readFileSync}from"node:fs";import{fetchVerifiedApiArchive}from"./scripts/fetch-first-schema-ci.mjs";const p=JSON.parse(readFileSync("scripts/order-handoff-target.json"));await fetchVerifiedApiArchive({...process.env,GITHUB_REPOSITORY:p.repo,GITHUB_REPOSITORY_ID:String(p.repoId),GITHUB_SHA:p.sourceSha},"fbmn-order")'
       - name: Prepare or activate the existing Order service
+        id: runtime
         env:
           GH_TOKEN: ${{ github.token }}
           FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
@@ -62,3 +63,11 @@ jobs:
           set -euo pipefail
           cp scripts/{order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/order-handoff.mjs"
+      - name: Read-only diagnosis of the exact retained recovery after failure
+        if: failure() && steps.runtime.outcome == 'failure' && github.event.comment.body == format('/prepare fbmn order {0}', github.sha)
+        env:
+          FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
+          FBMN_PRISMA_PROVISION_TOKEN: ${{ secrets.FBMN_PRISMA_PROVISION_TOKEN }}
+        run: |
+          cp scripts/order-runtime-inspect.mjs "$RUNNER_TEMP/fbmn-prisma-cli/"
+          node "$RUNNER_TEMP/fbmn-prisma-cli/order-runtime-inspect.mjs"
