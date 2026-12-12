@@ -7,7 +7,9 @@ const targets=Object.freeze([Object.freeze({id:'fbmn-order',origin:'https://mzp3
 async function exactResponse(url,method,status,expected,request,timeout){
  let reader;
  try{
-  const r=await request(url,{method,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(timeout),headers:{Accept:'application/json'}});
+  // Workers at compatibility_date 2025-12-01 reject redirect:'error'
+  // before sending. Manual never follows Location; exact status rejects 3xx.
+  const r=await request(url,{method,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(timeout),headers:{Accept:'application/json'}});
   if(r.status!==status||r.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json'){
    await r.body?.cancel().catch(()=>{});return false;
   }
