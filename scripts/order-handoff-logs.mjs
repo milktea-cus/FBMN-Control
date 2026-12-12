@@ -15,6 +15,36 @@ const markers=Object.freeze({
 export function classifyOrderLogs(raw){
  return Object.fromEntries(Object.entries(markers).map(([k,v])=>[k,v.test(raw)]));
 }
+// Generic Error messages do not necessarily contain a named exception or errno.
+// Emit only canonical words/codes from these fixed sets, never a message or an
+// arbitrary identifier. This is lossy evidence, not the original error text.
+const failureWords=new Set(('error failed failure fatal panic exception cannot could not unable to resolve find load open read write import module package script entrypoint command executable dependency export function object undefined null invalid missing required expected unexpected string number boolean configuration environment variable port address already in use listen bind server start process exited with code terminated permission denied access timeout timed out connection connect refused reset closed network fetch request response tls certificate memory heap allocation database transaction schema table column query sql syntax wasm webassembly engine binary native unsupported supported implemented operation syscall platform bun node prisma libsql sqlite abort killed runtime assertion limit unhandled rejection enabled disabled production development end json input').split(' '));
+const failureCodes=['EADDRINUSE','EACCES','EPERM','EINVAL','ENOMEM','ENOENT','ENOSPC','EPIPE','EIO','ECONNREFUSED','ECONNRESET','ENOTFOUND','EAI_AGAIN','ETIMEDOUT',
+ 'ERR_MODULE_NOT_FOUND','MODULE_NOT_FOUND','ERR_INVALID_ARG_TYPE','ERR_INVALID_ARG_VALUE','ERR_UNSUPPORTED_ESM_URL_SCHEME',
+ 'SQLITE_AUTH','SQLITE_BUSY','SQLITE_CANTOPEN','SQLITE_ERROR','LIBSQL_AUTH','HRANA_PROTO_ERROR','SERVER_ERROR','FETCH_FAILED',
+ 'P1000','P1001','P1002','P1003','P1008','P1010','P1012','P1017','P2021','P2022'];
+export function orderFailureVocabulary(raw){
+ const text=String(raw??'').slice(0,262148).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
+  .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi,' ')
+  .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\b/g,' ')
+  .replace(/(?:^|[\s(])[\/\\][^\s)]+/g,' ')
+  .replace(/\b[a-z0-9-]+\.[a-z0-9.-]+\b/gi,' ');
+ const codes=failureCodes.filter(code=>new RegExp('\\b'+code+'\\b').test(text));
+ const terms=[];
+ for(const line of text.split(/\r?\n/)){
+  if(!/\b(?:error|failed|failure|fatal|panic|exception|refused|cannot|exited|terminated)\b/i.test(line))continue;
+  const words=[];
+  for(const match of line.matchAll(/[A-Za-z_][A-Za-z0-9_-]*/g)){
+   const word=match[0].toLowerCase();
+   if(failureWords.has(word))words.push(word);
+   if(words.length===32)break;
+  }
+  if(words.length&&!terms.some(previous=>previous.join(' ')===words.join(' ')))terms.push(words);
+  if(terms.length===12)break;
+ }
+ return {codes,terms};
+}
+
 // Finite vocabulary only: application/provider text and arbitrary identifiers
 // never leave this classifier. Known source basenames plus numeric locations
 // distinguish import/config/schema/ORM faults without publishing a stack.
@@ -41,7 +71,7 @@ export function orderRuntimeEvidence(text){
   wasmFailure:/WebAssembly\.(?:CompileError|RuntimeError)|wasm.*(?:failed|error)/i.test(text),
   startupMethodMissing:/startOrderRuntime[^\n]{0,80}not a function/i.test(text)
  };
- return {exceptions,signals,exitCodes,frames,flags};
+ return {exceptions,signals,exitCodes,frames,flags,failureVocabulary:orderFailureVocabulary(text)};
 }
 // Inspect the pinned SDK's NDJSON log.text and terminal records separately.
 export function classifyOrderLogPage(raw,truncated){
