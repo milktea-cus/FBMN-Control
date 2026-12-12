@@ -40,7 +40,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
   let now=Date.now()-1200002,registry=new Registry(db,"https://links.example.com",()=>new Date(now)),connector=new Connector(db,()=>new Date(now));
   const aa={id:"npp-a",credentialId:randomUUID(),generation:1,secret:newSecret()},bb={id:"npp-b",credentialId:randomUUID(),generation:1,secret:newSecret()};
   const envelope=(n:typeof aa,extra:object={})=>({protocolVersion:1,instanceId:n.id,requestId:randomUUID(),credentialId:n.credentialId,generation:n.generation,...extra});
-  const call=(n:typeof aa,endpoint:string,extra:object={},secret=n.secret)=>connector.call(endpoint,envelope(n,extra),secret);
+  const call=(n:typeof aa,endpoint:string,extra:object={},secret=n.secret)=>connector.call(endpoint,envelope(n,extra),secret,registry.linkOrigin);
   const hb=(n:typeof aa,cursor:number,paused:boolean,accessRevision:number,owner:object|null=null,pendingOwner:object|null=null)=>
     call(n,"heartbeat",{schemaVersion:1,inventory:inventory(n.id),buildSha:"a".repeat(40),apiVersion:1,cursor,paused,accessRevision,owner,pendingOwner});
   async function ack(n:typeof aa,c:{commandId:string;revision:number},status="APPLIED",errorCode:string|null=null){
@@ -108,6 +108,15 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     const resume=await registry.enqueue(aa.id,{type:"RESUME",payload:{expectedAccessRevision:1}},actor);
     await ack(aa,resume);await assert.rejects(route(aa.id,"ACTIVATE"),expect(409));
     await hb(aa,2,false,2,own);await route(aa.id,"ACTIVATE");
+    const invite=async(n:typeof aa,ownerId:string)=>{
+      const response=await call(n,"customer-invite",{ownerId});
+      assert.ok("invite" in response);return response;
+    };
+    assert.deepEqual((await invite(aa,own.id)).invite,{code:a.route.code,revision:1,link:"https://links.example.com/npp/"+a.route.code});
+    assert.equal((await invite(aa,"wrong-owner")).invite,null);
+    assert.equal((await invite(bb,existing.id)).invite,null);
+    await assert.rejects(call(bb,"customer-invite",{ownerId:own.id},aa.secret),expect(401));
+    now+=90001;assert.equal((await invite(aa,own.id)).invite,null);now-=90001;
     const publicRoute=(await resolve(a.route.code)).route;
     assert.equal(publicRoute.instanceId,aa.id);assert.equal(publicRoute.authIssuer,inventory(aa.id).neonAuthUrl);
     assert.deepEqual(Object.keys(publicRoute).sort(),["status","instanceId","code","name","apiOrigin","authOrigin","authIssuer","imageOrigin","logoKey","revision","expiresAt","protocolVersion","apiVersion"].sort());
@@ -167,10 +176,10 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     now+=100000;
     assert.equal((await registry.detail(aa.id)).connection,"OFFLINE");
     const pause=await registry.enqueue(aa.id,{type:"PAUSE",payload:{expectedAccessRevision:2}},actor);
-    await assert.rejects(resolve(a.route.code),expect(404));await ack(aa,pause);
+    await assert.rejects(resolve(a.route.code),expect(404));assert.equal((await invite(aa,own.id)).invite,null);await ack(aa,pause);
     await hb(aa,3,true,3,own);
     const beforeRotate=await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}});
-    const rotated=await route(aa.id,"ROTATE");assert.ok("code" in rotated&&rotated.code&&rotated.code!==a.route.code);
+    const rotated=await route(aa.id,"ROTATE");assert.equal((await invite(aa,own.id)).invite,null);assert.ok("code" in rotated&&rotated.code&&rotated.code!==a.route.code);
     await assert.rejects(registry.route(aa.id,{action:"REVOKE",expectedRevision:beforeRotate.revision,expectedCode:beforeRotate.code,expectedState:beforeRotate.state},actor),expect(409));
     await assert.rejects(resolve(a.route.code),expect(404));
     assert.equal((await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}})).state,"REVOKED");

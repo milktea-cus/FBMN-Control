@@ -1,14 +1,14 @@
 import type {PrismaClient,Instance} from "@prisma/client";
 import {object,exact,string,identifier,instanceId,integer,email,boolean,instant,secret,digest,matches,inventoryFor,sameTargets,invalid,conflict,denied} from "./validation";
-import {audit,commandView,expected,owner,initialOwner,pendingOwner,type Owner,type PendingOwner} from "./registry";
+import {audit,commandView,expected,owner,initialOwner,pendingOwner,fresh,type Owner,type PendingOwner} from "./registry";
 
 const baseKeys=["protocolVersion","instanceId","requestId","credentialId","generation"];
 const fields:Record<string,string[]>={confirm:[],enroll:["credential","schemaVersion","inventory"],rotate:["nextCredentialId","nextCredential","nextGeneration"],
   heartbeat:["schemaVersion","inventory","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
-  poll:["cursor"],ack:["commandId","revision","status","errorCode"]};
+  "customer-invite":["ownerId"],poll:["cursor"],ack:["commandId","revision","status","errorCode"]};
 export class Connector {
   constructor(readonly db:PrismaClient,readonly clock:()=>Date=()=>new Date()){}
-  async call(endpoint:string,raw:unknown,bearer:string){
+  async call(endpoint:string,raw:unknown,bearer:string,linkOrigin?:string){
     if(!Object.hasOwn(fields,endpoint))throw invalid();
     const b=object(raw);exact(b,[...baseKeys,...fields[endpoint]!]);
     if(b.protocolVersion!==1)throw invalid();
@@ -30,15 +30,23 @@ export class Connector {
         return {...header,ok:true};
       }
       if(!n.enrolledAt||credentialId!==n.credentialId||generation!==n.generation||!matches(auth,n.credentialHash))throw denied();
-      // All authenticated requests except read-only confirm consume an ID. The
+      // All authenticated requests except read-only confirm and customer invitation consume an ID. The
       // client retries lost replies with fresh IDs; command ACK is independently idempotent.
-      if(endpoint!=="confirm"){
+      if(endpoint!=="confirm"&&endpoint!=="customer-invite"){
         await tx.requestReceipt.deleteMany({where:{instanceId:id,expiresAt:{lte:now}}});
         const old=await tx.requestReceipt.findUnique({where:{instanceId_requestId:{instanceId:id,requestId}}});
         if(old)throw conflict();
         await tx.requestReceipt.create({data:{instanceId:id,requestId,fingerprint:digest(endpoint),expiresAt:new Date(now.getTime()+86400000)}});
       }
       if(endpoint==="confirm")return {...header,ok:true};
+      if(endpoint==="customer-invite"){
+        const ownerId=identifier(b.ownerId),actual=owner(n);
+        if(!linkOrigin||!fresh(n,now)||!actual?.active||actual.id!==ownerId||
+          n.actualPaused||n.desiredPaused||n.heartbeatCursor!==n.cursor||pendingOwner(n))return {...header,ok:true,invite:null};
+        const route=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
+        if(!route||route.state!=="ACTIVE")return {...header,ok:true,invite:null};
+        return {...header,ok:true,invite:{code:route.code,revision:route.revision,link:linkOrigin+"/npp/"+route.code}};
+      }
       if(endpoint==="rotate"){
         const nextCredentialId=identifier(b.nextCredentialId),nextGeneration=integer(b.nextGeneration),hash=digest(secret(b.nextCredential));
         if(nextGeneration!==generation+1||nextCredentialId===credentialId||hash===n.credentialHash)throw conflict();
