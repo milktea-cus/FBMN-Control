@@ -197,7 +197,8 @@ def verify(env, event, root, get=github):
                            and issue.get("number") == 1 and issue.get("state") == "closed"
                            and (issue.get("pull_request") or {}).get("url") == "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1")
     order_handoff = (spec["instance"] == "fbmn-control"
-                     and body in ("/prepare fbmn order " + sha, "/activate fbmn order " + sha)
+                     and (body in ("/prepare fbmn order " + sha, "/activate fbmn order " + sha)
+                          or re.fullmatch(r"/upgrade fbmn order " + sha + r" [a-f0-9]{40}", body or ""))
                      and issue.get("number") == 1 and issue.get("state") == "closed"
                      and (issue.get("pull_request") or {}).get("url") == "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1")
     apk_operation = next((op for op in ("bootstrap", "publish")

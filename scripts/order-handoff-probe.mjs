@@ -23,6 +23,7 @@ export function validateProbeInput(x){
   /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.prisma\.(?:build|app)$/.test(u.hostname));
  need(x.mode==='old'?x.base===pins.origin:true);
  need(x.mode==='business'?/^[a-f0-9]{64}$/.test(x.key??''):x.key===undefined);
+ need(x.expectedRevision===undefined||x.mode==='business'&&/^[a-f0-9]{40}$/.test(x.expectedRevision));
  return x;
 }
 function isReadiness502(result){
@@ -59,6 +60,7 @@ async function readJson(base,path,headers,request){
 }
 async function once(input,request){
  const {base,mode,key}=input;
+ const businessRevision=input.expectedRevision??pins.sourceSha;
  async function check(stage,path,status,predicate,headers={}){
   const r=await readJson(base,path,headers,request);
   if(r.status===status&&r.kind==='json'&&predicate(r))return null;
@@ -75,9 +77,9 @@ async function once(input,request){
     r.value.sourceSha===(mode==='old'?pins.oldSha:pins.sourceSha)&&r.value.schemaSha256===pins.schema&&r.value.businessEnabled===false);
   if(fail)return fail;
  }else{
-  fail=await check('health','/healthz',200,r=>r.revision===pins.sourceSha);
+  fail=await check('health','/healthz',200,r=>r.revision===businessRevision);
   if(fail)return fail;
-  fail=await check('release','/api/v1/release-check',200,r=>r.value?.revision===pins.sourceSha&&r.value.webPush==='ready',
+  fail=await check('release','/api/v1/release-check',200,r=>r.value?.revision===businessRevision&&r.value.webPush==='ready',
    {Origin:pins.pages,'X-Tando-Client':'web','X-Tando-Push-Edge':key});
   if(fail)return fail;
   fail=await check('denied','/api/v1/release-check',403,r=>r.value?.error==='forbidden');

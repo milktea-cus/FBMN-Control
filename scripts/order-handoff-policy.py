@@ -5,6 +5,7 @@ identities or authorize general releases. This workflow does not edit it.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -42,6 +43,14 @@ def main():
     root = Path(os.environ["GITHUB_WORKSPACE"])
     pins = json.loads((root / "scripts/order-handoff-target.json").read_text())
     order = root / "order"
+    upgrade_sha = os.environ.get("FBMN_ORDER_UPGRADE_SHA")
+    if upgrade_sha is not None:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        preflight = json.loads(Path(os.environ["RUNNER_TEMP"], "fbmn-order-upgrade-preflight.json").read_text())
+        check(re.fullmatch("[a-f0-9]{40}", upgrade_sha) and upgrade_sha != pins["sourceSha"]
+              and preflight == {"orderSha": upgrade_sha, "controlSha": os.environ["GITHUB_SHA"], "pr": 31}
+              and event["comment"]["body"] == "/upgrade fbmn order " + os.environ["GITHUB_SHA"] + " " + upgrade_sha)
+        pins["sourceSha"] = upgrade_sha
     check(subprocess.check_output(["git", "-C", str(order), "rev-parse", "HEAD"], text=True).strip() == pins["sourceSha"])
     sys.path.insert(0, str(order / "infra/instance"))
     from manifest import validate_instance, load_json
