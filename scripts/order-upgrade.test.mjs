@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {upgradeContext,verifyMergedMaintenance} from './order-upgrade-preflight.mjs';
-import {upgradeReceipt,verifyActivationReceipt,verifyUpgradeHistory,firstTick} from './order-upgrade.mjs';
+import {upgradeReceipt,verifyActivationReceipt,verifyUpgradeHistory,retainUpgradeCandidate,firstTick} from './order-upgrade.mjs';
 import worker,{runSchedule} from '../infra/platform-maintenance/worker.mjs';
 const old='70d8402e09cd99091087e6cb14c18b15d4be6f9f',source='a'.repeat(40),controlSha='b'.repeat(40),
  business='cpv_cdlekxuoe0i0bpivj0f5bp44',recovery='cpv_t07avf9o7aurxg5xnyhmlq7d',
@@ -57,4 +57,24 @@ test('first live trigger retries only bounded fixed wake request',async()=>{
   return ++calls===1?Response.json({status:'retry'},{status:503}):Response.json({status:'synced'});
  },async ms=>delays.push(ms));
  assert.equal(ok,true);assert.deepEqual(delays,[46000]);
+});
+
+test('candidate receipt recovery distinguishes committed write, confirmed absence, and ambiguous state',async()=>{
+ const record=upgradeReceipt(null,source),candidate='cpv_created';
+ const original={exists:false,record},next={exists:true,record:upgradeReceipt({...record,candidate},source)};
+ let actual=original,emitted=[],cleaned=0;
+ const opts={read:async()=>actual,emit:id=>emitted.push(id),write:async()=>{actual=next;throw Error('lost response');},cleanup:async()=>{cleaned++;}};
+ assert.deepEqual(await retainUpgradeCandidate(record,false,candidate,opts),next);
+ assert.deepEqual(emitted,[candidate]);assert.equal(cleaned,0);
+ actual=original;emitted=[];
+ await assert.rejects(()=>retainUpgradeCandidate(record,false,candidate,{...opts,write:async()=>{throw Error('not written');},cleanup:async x=>{
+  assert.deepEqual(x,next.record);cleaned++;
+ }}),/upgrade_receipt_write/);
+ assert.equal(cleaned,1);assert.deepEqual(emitted,[candidate]);
+ actual=original;
+ await assert.rejects(()=>retainUpgradeCandidate(record,false,candidate,{...opts,write:async()=>{actual={exists:true,record:upgradeReceipt({...record,candidate:'cpv_other'},source)};}}),/upgrade_receipt_changed/);
+ assert.equal(cleaned,1);
+ actual=original;let reads=0;
+ await assert.rejects(()=>retainUpgradeCandidate(record,false,candidate,{...opts,read:async()=>{if(++reads===2)throw Error('readback unavailable');return original;}}),/readback unavailable/);
+ assert.equal(cleaned,1);
 });

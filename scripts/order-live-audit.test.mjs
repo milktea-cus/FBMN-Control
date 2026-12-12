@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {classifyLiveLogs,auditLive,verifyAuditContext} from './order-live-audit.mjs';
+import {classifyLiveLogs,auditLive,verifyAuditContext,selectAuditTargets,readAuditReceipt} from './order-live-audit.mjs';
 const token='a'.repeat(64);
 test('audit log classification emits fixed counts, not bodies, identifiers or credentials',()=>{
  const raw=[{type:'log',text:'Control Connector unavailable; persistent NPP state retained '+token},
@@ -70,4 +70,33 @@ test('incident command requires exact owner, closed bootstrap PR, main and first
  assert.doesNotThrow(()=>verifyAuditContext(env,event));
  assert.throws(()=>verifyAuditContext({...env,GITHUB_RUN_ATTEMPT:'2'},event));
  assert.throws(()=>verifyAuditContext(env,{...event,comment:{...event.comment,body:'/activate fbmn order '+sha}}));
+});
+
+test('audit follows only the exact protected maintenance candidate when it is live',async()=>{
+ const candidate='cpv_candidate',sourceSha='b'.repeat(40);
+ const receipt={schemaVersion:1,sourceSha,predecessor:live.order,candidate};
+ const original=sdk(),originalShow=original.showApp;
+ original.showApp=async args=>{const app=await originalShow(args);return args.appId===ids.order?ok({...app.value,latestDeploymentId:candidate}):app;};
+ original.listDeployments=async()=>ok([{id:'cpv_clwfyj20fqn0koq039h5qpvs',status:'stopped'},{id:'cpv_t07avf9o7aurxg5xnyhmlq7d',status:'stopped'},
+  {id:live.order,status:'stopped'},{id:candidate,status:'running'}]);
+ const targets=await selectAuditTargets(original,receipt);
+ assert.equal(targets[0].live,candidate);assert.equal(targets[0].revision,sourceSha);
+ await assert.rejects(()=>selectAuditTargets(original,{...receipt,candidate:'cpv_unknown'}),/audit_deployment/);
+});
+test('audit receipt readback uses fixed GitHub targets, rejects stale main and unreviewed source',async()=>{
+ const sha='a'.repeat(40),sourceSha='b'.repeat(40),env={GITHUB_REPOSITORY:'milktea-cus/FBMN-Control',GITHUB_REPOSITORY_ID:'1489891113',GITHUB_REPOSITORY_OWNER_ID:'301684921',GITHUB_ACTOR_ID:'301684921',GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'issue_comment',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:sha,FBMN_GITHUB_CONFIG_TOKEN:token};
+ const event={action:'created',repository:{id:1489891113},sender:{id:301684921},comment:{body:'/audit fbmn order '+sha,user:{id:301684921}},issue:{number:1,state:'closed',pull_request:{url:'https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1'}}};
+ const receipt={schemaVersion:1,sourceSha,predecessor:live.order,candidate:'cpv_candidate'};
+ let present=true,main=sha,merge=sourceSha;
+ const request=async(url,opts)=>{
+  assert.ok(url.startsWith('https://api.github.com/repos/milktea-cus/FBMN-'));assert.equal(opts.method,'GET');assert.equal(opts.redirect,'error');assert.equal(opts.headers.Authorization,'Bearer '+token);
+  if(url.endsWith('/branches/main'))return Response.json({commit:{sha:main}});
+  if(url.endsWith('/FBMN_ORDER_ACTIVATION_RECEIPT'))return Response.json({name:'FBMN_ORDER_ACTIVATION_RECEIPT',value:JSON.stringify({sourceSha:'70d8402e09cd99091087e6cb14c18b15d4be6f9f',recovery:'cpv_t07avf9o7aurxg5xnyhmlq7d',business:live.order})});
+  if(url.endsWith('/FBMN_ORDER_MAINTENANCE_RECEIPT'))return present?Response.json({name:'FBMN_ORDER_MAINTENANCE_RECEIPT',value:JSON.stringify(receipt)}):new Response(null,{status:404});
+  assert.ok(url.endsWith('/FBMN-Order/pulls/31'));return Response.json({number:31,state:'closed',merged:true,merge_commit_sha:merge,base:{ref:'main',repo:{id:1487165614}},head:{repo:{id:1487165614}}});
+ };
+ assert.deepEqual(await readAuditReceipt(env,event,request),receipt);
+ merge=sha;await assert.rejects(()=>readAuditReceipt(env,event,request),/audit_receipt_merge/);
+ present=false;assert.equal(await readAuditReceipt(env,event,request),null);
+ main=sourceSha;await assert.rejects(()=>readAuditReceipt(env,event,request),/audit_main_advanced/);
 });

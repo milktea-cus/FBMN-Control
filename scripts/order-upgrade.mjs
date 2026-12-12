@@ -17,32 +17,13 @@ import {readOrderLogs} from './order-handoff-logs.mjs';
 import {desiredVariables} from './order-handoff.mjs';
 import {verifyUpgrade} from './order-upgrade-preflight.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
-const activation=Object.freeze({sourceSha:p.sourceSha,recovery:'cpv_t07avf9o7aurxg5xnyhmlq7d',business:'cpv_cdlekxuoe0i0bpivj0f5bp44'});
+import {activation,verifyActivationReceipt,upgradeReceipt,verifyUpgradeHistory,retainUpgradeCandidate} from './order-upgrade-receipt.mjs';
+export {verifyActivationReceipt,upgradeReceipt,verifyUpgradeHistory,retainUpgradeCandidate} from './order-upgrade-receipt.mjs';
 const receiptName='FBMN_ORDER_MAINTENANCE_RECEIPT';
 const api='https://api.github.com/repos/milktea-cus/FBMN-Control/environments/fbmn-instance-production';
 const name='fbmn-order',need=(v,code)=>{if(!v)throw Error(code);};
 const version=v=>typeof v==='string'&&/^cpv_[a-z0-9]+$/.test(v);
-const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-export function verifyActivationReceipt(raw){
- need(isDeepStrictEqual(raw,activation),'upgrade_activation_receipt');
-}
-export function upgradeReceipt(raw,sourceSha){
- need(sha(sourceSha)&&sourceSha!==activation.sourceSha,'upgrade_source');
- if(raw===null)return {schemaVersion:1,sourceSha,predecessor:activation.business,candidate:null};
- need(raw&&Object.keys(raw).sort().join(',')==='candidate,predecessor,schemaVersion,sourceSha'&&
-  raw.schemaVersion===1&&raw.sourceSha===sourceSha&&raw.predecessor===activation.business&&
-  version(raw.candidate)&&![p.oldId,activation.recovery,activation.business].includes(raw.candidate),'upgrade_receipt');
- return raw;
-}
-export function verifyUpgradeHistory(history,live,record){
- need(Array.isArray(history)&&history.length<=1000&&history.every(v=>v&&version(v.id)&&
-  (v.serviceId===undefined||v.serviceId===p.serviceId)&&typeof v.status==='string')&&
-  new Set(history.map(x=>x.id)).size===history.length,'upgrade_history');
- const known=[record.predecessor,record.candidate].filter(Boolean),active=history.filter(v=>v.status!=='stopped');
- need(known.includes(live)&&active.some(v=>v.id===live)&&active.every(v=>known.includes(v.id))&&
-  [p.oldId,activation.recovery].every(id=>history.some(v=>v.id===id&&v.status==='stopped')),'upgrade_history');
-}
 async function gh(path,token,method='GET',body){
  const r=await fetch(api+path,{method,redirect:'error',signal:AbortSignal.timeout(20000),
   headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json',...(body?{'Content-Type':'application/json'}:{})},
@@ -136,7 +117,7 @@ async function main(env){
    return {exists:v!==null,record:upgradeReceipt(v===null?null:JSON.parse(v.value),orderSha)};
   }
   let {exists,record}=await getRecord();
-  async function current(){
+  async function current(historyRecord=record){
    const r=await getRecord();need(r.exists===exists&&isDeepStrictEqual(r.record,record),'upgrade_receipt_changed');
    verifyBranch(read(['branch','list','--project',project,'--json'],'branches'),name);
    const a=await app(p.serviceId),live=a.latestDeploymentId;
@@ -145,7 +126,7 @@ async function main(env){
    need(services.length===1&&services[0].id===p.serviceId&&services[0].name===name&&services[0].region==='ap-southeast-1'&&
     services[0].liveVersionId===live&&[p.origin,p.origin+'/'].includes(services[0].liveUrl),'upgrade_service');
    const history=await sdk.listDeployments({appId:p.serviceId});need(history.isOk(),'upgrade_provider');
-   verifyUpgradeHistory(history.value,live,record);return live;
+   verifyUpgradeHistory(history.value,live,historyRecord);return live;
   }
   const names=rows(read(['project','env','list','--project',project,'--role','production','--json'],'productionVariables'),'variables').map(x=>x.name??x.key);
   need(new Set(names).size===names.length&&names.every(k=>/^[A-Z][A-Z0-9_]{0,99}$/.test(k??''))&&
@@ -169,11 +150,22 @@ async function main(env){
     need(deployed.isOk(),'upgrade_deploy_unknown');const d=deployed.value,id=d.deploymentId;
     need(version(id)&&d.appId===p.serviceId&&d.projectId.replace(/^proj_/,'')===p.projectId.replace(/^proj_/,'')&&
      d.appName===name&&d.region==='ap-southeast-1'&&d.promoted===false,'upgrade_candidate');
-    const before=await getRecord();need(before.exists===exists&&isDeepStrictEqual(before.record,record),'upgrade_receipt_changed');
-    const next=upgradeReceipt({...record,candidate:id},orderSha);
-    await gh(exists?'/variables/'+receiptName:'/variables',gt,exists?'PATCH':'POST',{name:receiptName,value:JSON.stringify(next)});
-    const after=await getRecord();need(after.exists&&isDeepStrictEqual(after.record,next),'upgrade_receipt_write');
-    exists=true;record=next;console.log('FBMN Order retained maintenance candidate '+id);
+    const retained=await retainUpgradeCandidate(record,exists,id,{
+     read:getRecord,
+     emit:id=>console.log('FBMN Order exact unpromoted maintenance candidate '+id),
+     write:(next,wasPresent)=>gh(wasPresent?'/variables/'+receiptName:'/variables',gt,wasPresent?'PATCH':'POST',{name:receiptName,value:JSON.stringify(next)}),
+     cleanup:async next=>{
+      // Revalidate main/PR and independent receipt before compensating.
+      // Only the just-created SDK-identified version is temporarily allowed
+      // in history. No unknown deployment can be adopted or stopped.
+      await recheck();
+      need(await current(next)===record.predecessor,'upgrade_predecessor');
+      await stopOwnedVersion(sdk,next.candidate,p.serviceId,{expectedLive:record.predecessor});
+      need(await current()===record.predecessor,'upgrade_predecessor');
+      console.log('FBMN Order unretained candidate stopped '+next.candidate);
+     }
+    });
+    exists=retained.exists;record=retained.record;console.log('FBMN Order retained maintenance candidate '+id);
    }
    const detail=await sdk.showDeployment({deploymentId:record.candidate});
    need(detail.isOk()&&detail.value.id===record.candidate&&detail.value.serviceId===p.serviceId&&detail.value.status!=='stopped','upgrade_candidate');

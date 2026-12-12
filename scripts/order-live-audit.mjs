@@ -1,12 +1,13 @@
 // Incident-only, read-only evidence for the exact two active services.
 // No command execution, secret reads from deployments, registry mutation,
 // restarts, variable changes, or raw provider/HTTP response output.
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
+import {readFileSync,writeFileSync} from 'node:fs';
+import {resolve,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {verifyLiveApiService} from './production-api-service.mjs';
+import {activation,verifyActivationReceipt,upgradeReceipt,verifyUpgradeHistory} from './order-upgrade-receipt.mjs';
 
-const targets=Object.freeze([
+const baseTargets=Object.freeze([
  Object.freeze({role:'order',id:'cps_mzp3zeom4lzm4lze5j4c71y3',projectId:'proj_ljz0slruw02mndemnp92loz2',name:'fbmn-order',region:'ap-southeast-1',
   live:'cpv_cdlekxuoe0i0bpivj0f5bp44',origin:'https://mzp3zeom4lzm4lze5j4c71y3.sin.prisma.build',revision:'70d8402e09cd99091087e6cb14c18b15d4be6f9f'}),
  Object.freeze({role:'control',id:'cps_rzkrr02qigc09kqiezhjf5lz',projectId:'proj_efbzvt9xba8c7om7od49smet',name:'fbmn-control',region:'ap-southeast-1',
@@ -93,8 +94,50 @@ export function verifyAuditContext(env,event){
     event.comment.body!=='/audit fbmn order '+env.GITHUB_SHA)throw Error('audit_context');
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-export async function auditLive({sdk,token,request=fetch,pause=sleep,emit=()=>{}}){
+// Use only protected receipt metadata written by the reviewed upgrade.
+// Read it separately from the provider credential-bearing process.
+export async function readAuditReceipt(env,event,request=fetch){
+ verifyAuditContext(env,event);
+ const token=env.FBMN_GITHUB_CONFIG_TOKEN;
  if(typeof token!=='string'||token.length<20)throw Error('audit_credential');
+ async function get(repo,path,optional=false){
+  const response=await request('https://api.github.com/repos/'+repo+path,{method:'GET',redirect:'error',
+   signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'}});
+  if(optional&&response.status===404){await response.body?.cancel();return null;}
+  if(!response.ok){await response.body?.cancel();throw Error('audit_receipt_read');}
+  return response.json();
+ }
+ const repo='milktea-cus/FBMN-Control',root='/environments/fbmn-instance-production/variables/';
+ if((await get(repo,'/branches/main'))?.commit?.sha!==env.GITHUB_SHA)throw Error('audit_main_advanced');
+ const original=await get(repo,root+'FBMN_ORDER_ACTIVATION_RECEIPT');
+ if(original?.name!=='FBMN_ORDER_ACTIVATION_RECEIPT')throw Error('audit_activation');
+ verifyActivationReceipt(JSON.parse(original.value));
+ const v=await get(repo,root+'FBMN_ORDER_MAINTENANCE_RECEIPT',true);
+ if(v===null)return null;
+ if(v.name!=='FBMN_ORDER_MAINTENANCE_RECEIPT')throw Error('audit_receipt');
+ const raw=JSON.parse(v.value),record=upgradeReceipt(raw,raw?.sourceSha);
+ const pull=await get('milktea-cus/FBMN-Order','/pulls/31');
+ if(pull?.number!==31||pull.merged!==true||pull.state!=='closed'||pull.base?.ref!=='main'||
+    pull.base.repo?.id!==1487165614||pull.head?.repo?.id!==1487165614||pull.merge_commit_sha!==record.sourceSha)
+   throw Error('audit_receipt_merge');
+ return record;
+}
+export async function selectAuditTargets(sdk,receipt){
+ if(receipt===null)return baseTargets;
+ const r=upgradeReceipt(receipt,receipt?.sourceSha),order=baseTargets[0];
+ const app=await sdk.showApp({appId:order.id,signal:AbortSignal.timeout(12000)});
+ if(!app.isOk())throw Error('audit_app');
+ const live=app.value.latestDeploymentId;
+ if(live!==activation.business&&live!==r.candidate)throw Error('audit_deployment');
+ verifyLiveApiService(app.value,order,{id:live,origin:order.origin});
+ const history=await sdk.listDeployments({appId:order.id,signal:AbortSignal.timeout(12000)});
+ if(!history.isOk())throw Error('audit_deployment');
+ verifyUpgradeHistory(history.value,live,r);
+ return [live===r.candidate?{...order,live,revision:r.sourceSha}:order,baseTargets[1]];
+}
+export async function auditLive({sdk,token,receipt=null,request=fetch,pause=sleep,emit=()=>{}}){
+ if(typeof token!=='string'||token.length<20)throw Error('audit_credential');
+ const targets=await selectAuditTargets(sdk,receipt);
  async function inspect(target){
   const a=await sdk.showApp({appId:target.id,signal:AbortSignal.timeout(12000)});
   if(!a.isOk())throw Error('audit_app');
@@ -132,12 +175,22 @@ export async function auditLive({sdk,token,request=fetch,pause=sleep,emit=()=>{}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  try{
-  verifyAuditContext(process.env,JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')));
-  const token=process.env.FBMN_PRISMA_PROVISION_TOKEN;
+  const env=process.env,event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
+  verifyAuditContext(env,event);
+  const receiptPath=join(env.RUNNER_TEMP,'fbmn-order-audit-receipt.json');
+  if(process.argv[2]==='--receipt-only'){
+   const receipt=await readAuditReceipt(env,event);
+   writeFileSync(receiptPath,JSON.stringify(receipt),{flag:'wx',mode:0o600});
+   console.log('FBMN audit protected deployment receipt verified');
+  }else{
+  if(process.argv.length!==2)throw Error('audit_context');
+  const receipt=JSON.parse(readFileSync(receiptPath,'utf8'));
+  const token=env.FBMN_PRISMA_PROVISION_TOKEN;
   const {ComputeClient}=await import('@prisma/compute-sdk');
   const {createManagementApiClient}=await import('@prisma/management-api-sdk');
   const sdk=new ComputeClient(createManagementApiClient({token}));
-  await auditLive({sdk,token,emit:data=>console.log('FBMN LIVE AUDIT '+JSON.stringify(data))});
+  await auditLive({sdk,token,receipt,emit:data=>console.log('FBMN LIVE AUDIT '+JSON.stringify(data))});
   console.log('FBMN LIVE AUDIT completed (evidence only, not a readiness assertion)');
+  }
  }catch{console.error('FBMN LIVE AUDIT refused or inspection unavailable');process.exitCode=1;}
 }

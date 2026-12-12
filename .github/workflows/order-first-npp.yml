@@ -88,6 +88,10 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/fbmn-prisma-cli"
           npm install --prefix "$RUNNER_TEMP/fbmn-prisma-cli" --ignore-scripts --no-audit --no-fund --save-exact prisma@8.0.0-rc.40
+      - name: Verify current audit command and protected deployment receipt
+        env:
+          FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
+        run: node scripts/order-live-audit.mjs --receipt-only
       # The existing protected provisioning credential is broader than GET.
       # This incident-only script restricts operations, not provider token scope.
       - name: Inspect exact active Order and Control versions without mutations
@@ -95,7 +99,7 @@ jobs:
           FBMN_PRISMA_PROVISION_TOKEN: ${{ secrets.FBMN_PRISMA_PROVISION_TOKEN }}
         run: |
           set -euo pipefail
-          cp scripts/{order-live-audit.mjs,production-api-service.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
+          cp scripts/{order-live-audit.mjs,order-upgrade-receipt.mjs,order-handoff-target.json,production-api-service.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/order-live-audit.mjs"
 
   upgrade:
@@ -158,5 +162,5 @@ jobs:
           FBMN_ORDER_WEB_PUSH_VAPID_JWK: ${{ secrets.FBMN_ORDER_WEB_PUSH_VAPID_JWK }}
         run: |
           set -euo pipefail
-          cp scripts/{order-upgrade.mjs,order-upgrade-preflight.mjs,order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
+          cp scripts/{order-upgrade.mjs,order-upgrade-receipt.mjs,order-upgrade-preflight.mjs,order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/order-upgrade.mjs"
