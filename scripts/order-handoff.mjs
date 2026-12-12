@@ -45,6 +45,17 @@ export function validateHistory(history,live,r){
  const active=history.filter(v=>v.status!=='stopped');
  need(allowed.includes(live)&&active.some(v=>v.id===live)&&active.every(v=>allowed.includes(v.id)),'order_history');
 }
+// A previously supplied pairing variable must not block read-only recovery.
+ // Neither commissioning nor the immutable recovery entrypoint consumes it.
+ // Presence alone is never a claim that its ten-minute lifetime is valid.
+export function verifyHandoffPhase(mode,record,live,existing){
+ if(mode==='prepare'){
+  need(!record.business&&(live===p.oldId||live===record.recovery),'order_prepare_state');
+ }else{
+  need(mode==='activate'&&record.recovery&&(live===record.recovery||live===record.business)&&
+    (existing.has('FBMN_CONTROL_ENROLLMENT_SECRET')||live===record.business),'order_pairing_required');
+ }
+}
 export function desiredVariables(keys,relay){
  need(secret(relay)&&secret(keys.FBMN_ORDER_CONTROL_WRAP_KEY)&&relay!==keys.FBMN_ORDER_CONTROL_WRAP_KEY&&edge(keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY)&&vapid(keys.FBMN_ORDER_WEB_PUSH_VAPID_JWK),'order_credentials');
  return {FBMN_PRODUCTION_ENABLED:'true',FBMN_EXPECTED_TURSO_URL:p.database,
@@ -166,9 +177,7 @@ async function main(env){
   let live=await current(),existing=names();
   need(['DATABASE_URL','TURSO_AUTH_TOKEN','NEON_AUTH_BASE_URL','RESEND_API_KEY','FBMN_ADMIN_FCM_SERVICE_ACCOUNT'].every(k=>existing.has(k))&&
    ![...existing].some(k=>/^(TANDO_|FBMN_CUSTOMER_FCM_|FBMN_RELAY_|FIREBASE_|GOOGLE_APPLICATION_CREDENTIALS$)/.test(k)),'order_variables');
-  if(mode==='prepare')need(!record.business&&!existing.has('FBMN_CONTROL_ENROLLMENT_SECRET'),'order_prepare_state');
-  else need(record.recovery&&(live===record.recovery||live===record.business)&&
-    (existing.has('FBMN_CONTROL_ENROLLMENT_SECRET')||live===record.business),'order_pairing_required');
+  verifyHandoffPhase(mode,record,live,existing);
   const retained=await listSecrets(),keys={};
   // Existing keys are never overwritten. A partially completed prepare can
   // resume only with the same protected wrapping/VAPID/edge identity.

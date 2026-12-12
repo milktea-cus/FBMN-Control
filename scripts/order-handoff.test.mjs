@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {generateKeyPairSync} from 'node:crypto';
-import {readReceipt,validateHistory,desiredVariables} from './order-handoff.mjs';
+import {readReceipt,validateHistory,desiredVariables,verifyHandoffPhase} from './order-handoff.mjs';
 import {makeHandoffProof,verifyHandoffProof} from './order-handoff-boot.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 test('only exact independently retained Order versions may be promoted or retired',()=>{
@@ -38,4 +38,16 @@ test('runtime variables use only Order pins and independently durable credential
  assert.throws(()=>verifyHandoffProof(proof,{...plan,sourceSha:'a'.repeat(40)},v));
  for(const k of Object.keys(v))assert.throws(()=>verifyHandoffProof(proof,plan,{...v,[k]:'changed'}));
  assert.ok(!JSON.stringify(proof).includes(key));
+});
+
+test('early enrollment variable does not block read-only preparation or authorize activation',()=>{
+ const old=readReceipt(null), supplied=new Set(['FBMN_CONTROL_ENROLLMENT_SECRET']);
+ assert.doesNotThrow(()=>verifyHandoffPhase('prepare',old,p.oldId,supplied));
+ assert.throws(()=>verifyHandoffPhase('activate',old,p.oldId,supplied));
+ const ready=readReceipt({...old,recovery:'cpv_recovery'});
+ assert.doesNotThrow(()=>verifyHandoffPhase('prepare',ready,ready.recovery,supplied));
+ assert.throws(()=>verifyHandoffPhase('activate',ready,ready.recovery,new Set()));
+ assert.doesNotThrow(()=>verifyHandoffPhase('activate',ready,ready.recovery,supplied));
+ const live=readReceipt({...ready,business:'cpv_business'});
+ assert.throws(()=>verifyHandoffPhase('prepare',live,live.business,supplied));
 });
