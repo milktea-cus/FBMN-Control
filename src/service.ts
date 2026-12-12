@@ -36,7 +36,7 @@ export function controlService(registry:Registry,connector:Connector,admin:Admin
     }
     if(req.method!=="POST")throw missing();
     if(path.startsWith("/v1/connector/")){
-      if(!bearer)throw denied();return connector.call(path.slice("/v1/connector/".length),body,bearer);
+      if(!bearer)throw denied();return connector.call(path.slice("/v1/connector/".length),body,bearer,registry.linkOrigin);
     }
     if(path==="/internal/v1/resolve"){
       if(!bearer||!matches(bearer,hash))throw denied();return registry.resolve(body);
