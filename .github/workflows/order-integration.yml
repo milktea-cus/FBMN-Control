@@ -21,16 +21,19 @@ jobs:
         with:
           path: control
           persist-credentials: false
-      - name: Checkout reviewed Order integration contract (immutable revision)
+      - name: Checkout exact Order production source used by handoff
         uses: actions/checkout@v4
         with:
           repository: milktea-cus/FBMN-Order
-          ref: fb448789f7afc2fa0aa7a443c2e0e9b73d0f08f3
+          ref: e48f34c9836a901dba5198618b5044acd2387355
           path: order
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.3.13'
       - name: Compile Control with its own generated Prisma client
         working-directory: control
         run: npm ci && npm run db:generate && npm run build
@@ -40,3 +43,9 @@ jobs:
       - name: Real connector, generated profiles and isolated cross-repository contracts
         working-directory: control
         run: FBMN_ORDER_ROOT="$GITHUB_WORKSPACE/order/backend" node --test --test-concurrency=1 integration/*.test.cjs
+      - name: Generate exact reviewed Order schema plan for local rehearsal
+        working-directory: order
+        run: |
+          node --experimental-sqlite --input-type=module -e 'import{orderPlan}from"./backend/scripts/first-schema-plan.mjs";import{writeFileSync}from"node:fs";writeFileSync(process.env.RUNNER_TEMP+"/order-runtime-plan.json",JSON.stringify(orderPlan("e48f34c9836a901dba5198618b5044acd2387355")))'
+      - name: Boot actual production Order modules and verify HTTP with local DB only
+        run: bun "$GITHUB_WORKSPACE/control/scripts/order-runtime-rehearsal.mjs" "$GITHUB_WORKSPACE/order/backend" "$RUNNER_TEMP/order-runtime-plan.json"
