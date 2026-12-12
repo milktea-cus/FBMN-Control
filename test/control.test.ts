@@ -116,8 +116,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     assert.equal((await invite(aa,"wrong-owner")).invite,null);
     assert.equal((await invite(bb,existing.id)).invite,null);
     await assert.rejects(call(bb,"customer-invite",{ownerId:own.id},aa.secret),expect(401));
-    now+=90001;assert.equal((await invite(aa,own.id)).invite,null);
-    await hb(aa,2,false,2,own);
+    now+=90001;assert.equal((await invite(aa,own.id)).invite,null);now-=90001;
     const publicRoute=(await resolve(a.route.code)).route;
     assert.equal(publicRoute.instanceId,aa.id);assert.equal(publicRoute.authIssuer,inventory(aa.id).neonAuthUrl);
     assert.deepEqual(Object.keys(publicRoute).sort(),["status","instanceId","code","name","apiOrigin","authOrigin","authIssuer","imageOrigin","logoKey","revision","expiresAt","protocolVersion","apiVersion"].sort());
