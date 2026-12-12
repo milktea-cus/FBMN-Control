@@ -31,12 +31,47 @@ const credentials=Object.freeze([
  ['FBMN_ORDER_WEB_PUSH_EDGE_KEY','FBMN_WEB_PUSH_EDGE_KEY',edge,()=>randomBytes(32).toString('hex')],
  ['FBMN_ORDER_WEB_PUSH_VAPID_JWK','FBMN_WEB_PUSH_VAPID_JWK',vapid,()=>JSON.stringify(generateKeyPairSync('ec',{namedCurve:'prime256v1'}).privateKey.export({format:'jwk'}))]
 ]);
-export function readReceipt(raw){
+// A source transition is deliberately not a general receipt reset. Only the
+// independently observed, non-live incident may move to this reviewed fix.
+export const previousOrderSource='e48f34c9836a901dba5198618b5044acd2387355';
+export const previousOrderRecovery='cpv_z4rswcn4gdflevlun9co2mzt';
+export function isPreviousOrderReceipt(raw){
+ return p.sourceSha==='70d8402e09cd99091087e6cb14c18b15d4be6f9f'&&!!raw&&
+  Object.keys(raw).sort().join(',')==='business,recovery,sourceSha'&&
+  raw.sourceSha===previousOrderSource&&raw.recovery===previousOrderRecovery&&raw.business===null;
+}
+export function readReceipt(raw,allowPrevious=false){
  if(raw===null)return {sourceSha:p.sourceSha,recovery:null,business:null};
+ if(allowPrevious&&isPreviousOrderReceipt(raw))return raw;
  need(raw&&Object.keys(raw).sort().join(',')==='business,recovery,sourceSha'&&raw.sourceSha===p.sourceSha&&
    (raw.recovery===null||version(raw.recovery))&&(raw.business===null||version(raw.business))&&
    (!raw.business||raw.recovery&&raw.business!==raw.recovery)&&![raw.recovery,raw.business].includes(p.oldId),'order_receipt');
  return raw;
+}
+export async function transitionOrderSource(mode,record,{inspect,probeFailed,stop,save}){
+ need(mode==='prepare'&&isPreviousOrderReceipt(record),'order_source_transition');
+ const inspectExact=async()=>{
+  // The production inspector rechecks both main CIs, provider history and
+  // protected receipt on every call, including immediately before stopping.
+  const x=await inspect();
+  need(x&&x.live===p.oldId&&isDeepStrictEqual(x.receipt,record)&&
+   x.deployment?.id===previousOrderRecovery&&x.deployment.serviceId===p.serviceId&&
+   typeof x.deployment.status==='string'&&x.deployment.status.length>0,'order_source_transition');
+  return x.deployment;
+ };
+ let detail=await inspectExact();
+ if(detail.status!=='stopped'){
+  const result=await probeFailed(detail);
+  // An old-source proof mismatch, transport failure, or healthy response is
+  // not evidence that this version may be retired. Require the observed 502.
+  need(result?.stage==='readiness'&&result.kind==='http'&&result.status===502&&result.attempts===16,'order_prior_readiness_changed');
+ }
+ detail=await inspectExact();
+ if(detail.status!=='stopped')await stop(previousOrderRecovery);
+ need((await inspectExact()).status==='stopped','order_prior_stop_unverified');
+ const next=readReceipt(null);
+ await save(next);
+ return next;
 }
 export function validateHistory(history,live,r){
  const allowed=[p.oldId,r.recovery,r.business].filter(Boolean);
@@ -57,6 +92,7 @@ export function mayReplaceFailedRecovery(mode,record,live){
  return mode==='prepare'&&record.recovery===failedRecoveryId&&record.business===null&&live===p.oldId;
 }
 export function verifyHandoffPhase(mode,record,live,existing){
+ need(record.sourceSha===p.sourceSha||(mode==='prepare'&&isPreviousOrderReceipt(record)&&live===p.oldId),'order_source_transition');
  if(mode==='prepare'){
   need(!record.business&&(live===p.oldId||live===record.recovery),'order_prepare_state');
  }else{
@@ -89,7 +125,7 @@ function probe(base,id,r,key,env){
  const result=parseOrderProbeOutput(checked.stdout);
  console.log('FBMN Order readiness '+JSON.stringify({version:id,location:base===p.origin?'live':'candidate',
   ...(result??{attempts:0,status:0,kind:'child',stage:'input'})}));
- need(checked.status===0&&result?.kind==='ready','order_readiness');
+ if(checked.status!==0||result?.kind!=='ready')throw Object.assign(Error('order_readiness'),{readiness:checked.status===1?result:null});
 }
 function candidateOrigin(value){
  need(typeof value==='string','order_candidate_origin');
@@ -136,7 +172,7 @@ async function main(env){
   const read=(args,phase)=>cliResult(call(args),phase);
   const project=verifyProject(read(['project','list','--json'],'projects'),name);
   need(project.replace(/^proj_/,'')===p.projectId.replace(/^proj_/,''),'order_target');
-  const readRecord=async()=>{const v=await gh('/variables/'+receiptName,gt);need(v===null||v.name===receiptName,'order_receipt');return {exists:v!==null,record:readReceipt(v===null?null:JSON.parse(v.value))};};
+  const readRecord=async()=>{const v=await gh('/variables/'+receiptName,gt);need(v===null||v.name===receiptName,'order_receipt');return {exists:v!==null,record:readReceipt(v===null?null:JSON.parse(v.value),mode==='prepare')};};
   let {exists,record}=await readRecord();
   async function current(){
    verifyBranch(read(['branch','list','--project',project,'--json'],'branches'),name);
@@ -174,6 +210,7 @@ async function main(env){
    ![...existing].some(k=>/^(TANDO_|FBMN_CUSTOMER_FCM_|FBMN_RELAY_|FIREBASE_|GOOGLE_APPLICATION_CREDENTIALS$)/.test(k)),'order_variables');
   verifyHandoffPhase(mode,record,live,existing);
   const retained=await listSecrets(),keys={};
+  if(isPreviousOrderReceipt(record))need(credentials.every(([k,runtime])=>retained.has(k)&&existing.has(runtime)),'order_retained_credentials');
   // Existing keys are never overwritten. A partially completed prepare can
   // resume only with the same protected wrapping/VAPID/edge identity.
   for(const [k,runtime,valid,generate] of credentials){
@@ -184,6 +221,7 @@ async function main(env){
    }
   }
   const wanted=desiredVariables(keys,relay);
+  if(isPreviousOrderReceipt(record))need(Object.keys(wanted).every(k=>existing.has(k)),'order_retained_configuration');
   probe(p.origin,live,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);
   await recheck();
   if(mode==='prepare'){
@@ -244,6 +282,25 @@ async function main(env){
    await stopOwnedVersion(sdk,predecessor,p.serviceId,{expectedLive:id});
   }
   if(mode==='prepare'){
+   if(isPreviousOrderReceipt(record)){
+    await transitionOrderSource(mode,record,{
+     inspect:async()=>{
+      await recheck();
+      const before=await readRecord();need(before.exists===exists&&isDeepStrictEqual(before.record,record),'order_receipt_changed');
+      const now=await current();need(now===p.oldId,'order_predecessor');
+      probe(p.origin,p.oldId,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);
+      const d=await sdk.showDeployment({deploymentId:previousOrderRecovery});need(d.isOk(),'order_provider_read');
+      return {live:now,receipt:before.record,deployment:d.value};
+     },
+     probeFailed:async detail=>{
+      try{probe(candidateOrigin(detail.previewDomain),previousOrderRecovery,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);return null;}
+      catch(error){if(error.message!=='order_readiness')throw error;return error.readiness;}
+     },
+     stop:id=>stopOwnedVersion(sdk,id,p.serviceId,{expectedLive:p.oldId}),
+     save:saveRecord
+    });
+    console.log('FBMN Order source transition verified '+JSON.stringify({previousSource:previousOrderSource,retired:previousOrderRecovery,sourceSha:p.sourceSha}));
+   }
    if(mayReplaceFailedRecovery(mode,record,live)){
     const failed=await sdk.showDeployment({deploymentId:failedRecoveryId});
     need(failed.isOk()&&failed.value.id===failedRecoveryId&&failed.value.serviceId===p.serviceId,'order_candidate_identity');
