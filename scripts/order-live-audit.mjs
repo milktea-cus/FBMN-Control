@@ -111,14 +111,16 @@ export async function auditLive({sdk,token,request=fetch,pause=sleep,emit=()=>{}
  const logBefore=await Promise.all(targets.map(t=>logs(t,token,request)));
  emit({phase:'logs_before',services:targets.map((t,i)=>({role:t.role,...logBefore[i]}))});
  const rounds=[];
- for(const [index,delayMs] of [0,100000,3000].entries()){
+ for(const [index,delayMs] of [0,100000].entries()){
   if(delayMs)await pause(delayMs);
   const items=await Promise.all(targets.map(async t=>{
-   // First request after quiet period must be the actual readiness probe,
-   // not a warm-up health request. Other traffic is not controlled here.
+   // After our quiet period, issue each service's two readiness probes
+   // consecutively. Neither the other service nor a health request may
+   // insert a wait between them. Unrelated production traffic is uncontrolled.
    const readiness=await probe(t,'/readyz',request);
+   const followUp=delayMs?await probe(t,'/readyz',request):null;
    const health=await probe(t,t.role==='order'?'/healthz':'/health',request);
-   return {role:t.role,readiness,health};
+   return {role:t.role,readiness,...(followUp?{followUp}:{}),health};
   }));
   const round={round:index+1,auditQuietMs:delayMs,items};rounds.push(round);emit({phase:'probe',...round});
  }

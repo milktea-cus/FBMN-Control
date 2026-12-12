@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {classifyLiveLogs,auditLive,verifyAuditContext} from './order-live-audit.mjs';
 const token='a'.repeat(64);
 test('audit log classification emits fixed counts, not bodies, identifiers or credentials',()=>{
@@ -21,7 +22,7 @@ function sdk(){
   showDeployment:async({deploymentId})=>ok({id:deploymentId,serviceId:deploymentId===live.order?ids.order:ids.control,status:'running',envVars:{private:token}})};
 }
 test('audit probes only exact pinned live targets, bounded quiet interval, no writes or public credentials',async()=>{
- let orderReady=0;const pauses=[],events=[];
+ let orderReady=0;const pauses=[],events=[],calls={order:[],control:[]};
  const request=async(url,opts)=>{
   assert.equal(opts.method,'GET');assert.equal(opts.redirect,'error');
   if(url.startsWith('https://api.prisma.io/v1/deployments/')){
@@ -32,6 +33,7 @@ test('audit probes only exact pinned live targets, bounded quiet interval, no wr
   const u=new URL(url),role=u.hostname.startsWith(ids.order.slice(4))?'order':'control';
   assert.equal(u.origin,'https://'+ids[role].slice(4)+'.sin.prisma.build');
   assert.equal(opts.headers.Authorization,undefined);
+  calls[role].push(u.pathname);
   if(u.pathname==='/readyz'){
    if(role==='order'&&++orderReady===2)return Response.json({status:'not_ready'},{status:503});
    return Response.json({status:'ready'});
@@ -39,14 +41,25 @@ test('audit probes only exact pinned live targets, bounded quiet interval, no wr
   return Response.json({status:'ok'},{headers:{'x-tando-revision':'70d8402e09cd99091087e6cb14c18b15d4be6f9f'}});
  };
  const r=await auditLive({sdk:sdk(),token,request,pause:async ms=>pauses.push(ms),emit:v=>events.push(v)});
- assert.deepEqual(pauses,[100000,3000]);
+ assert.deepEqual(pauses,[100000]);
+ assert.deepEqual(calls.order,['/readyz','/healthz','/readyz','/readyz','/healthz']);
+ assert.deepEqual(calls.control,['/readyz','/health','/readyz','/readyz','/health']);
  assert.equal(r.rounds[1].items[0].readiness.kind,'not_ready');
  assert.equal(r.rounds[1].items[0].readiness.status,503);
- assert.equal(r.rounds[2].items[0].readiness.kind,'ready');
+ assert.equal(r.rounds[1].items[0].followUp.kind,'ready');
+ assert.equal(r.rounds[1].items[0].followUp.status,200);
  assert.equal(r.rounds[0].items[0].health.revisionMatches,true);
  assert.ok(!JSON.stringify(events).includes(token));
  const bad=sdk();bad.showDeployment=async()=>ok({id:live.order,serviceId:'cps_wrong'});
  await assert.rejects(()=>auditLive({sdk:bad,token,request:()=>{throw Error('unexpected HTTP');}}),/audit_deployment/);
+});
+test('audit uses a separate concurrency group from production handoff',()=>{
+ const workflow=readFileSync(new URL('../.github/workflows/order-first-npp.yml',import.meta.url),'utf8');
+ const [handoff,audit]=workflow.split('\n  audit:\n');
+ assert.ok(audit);
+ assert.match(handoff,/group: fbmn-first-schema\n/);
+ assert.match(audit,/group: fbmn-order-live-audit\n/);
+ assert.doesNotMatch(audit,/group: fbmn-first-schema\n/);
 });
 test('incident command requires exact owner, closed bootstrap PR, main and first attempt',()=>{
  const sha='a'.repeat(40),env={GITHUB_REPOSITORY:'milktea-cus/FBMN-Control',GITHUB_REPOSITORY_ID:'1489891113',GITHUB_REPOSITORY_OWNER_ID:'301684921',GITHUB_ACTOR_ID:'301684921',GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'issue_comment',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:sha};
