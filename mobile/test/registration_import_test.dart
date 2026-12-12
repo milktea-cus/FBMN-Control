@@ -36,6 +36,17 @@ void main(){
     expect(()=>parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,'apiOrigin':'https://user:secret@api.example.com'}})),throwsFormatException);
     expect(()=>parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,'tursoUrl':'libsql://npp-a.turso.io?authToken=x'}})),throwsFormatException);
     expect(()=>parseRegistrationFields('x'*32769),throwsFormatException);
+    expect(parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,'displayName':'a'*80}}))['displayName'],'a'*80);
+    for(final patch in <Json>[
+      {'displayName':'a'*81},
+      {'pagesOrigin':inv['apiOrigin']},
+      {'imageOrigin':inv['releaseOrigin']},
+      {'apiOrigin':Uri.parse(inv['neonAuthUrl'] as String).origin},
+      {'releaseBucket':inv['imageBucket']},
+      {'releaseWorker':inv['imageWorker']},
+    ]){
+      expect(()=>parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,...patch}})),throwsFormatException);
+    }
   });
   testWidgets('explicit paste only fills form and never authorizes create',(tester)async{
     final client=RegistrationClient(),session=ControlSession(client);
@@ -54,7 +65,7 @@ void main(){
     expect(client.calls,isEmpty);
     await tester.scrollUntilVisible(find.byType(CheckboxListTile),500,scrollable:find.byType(Scrollable).first);
     expect(tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,false);
-    await tester.ensureVisible(find.text('Tạo hồ sơ PENDING'));
+    await tester.scrollUntilVisible(find.widgetWithText(FilledButton,'Tạo hồ sơ PENDING'),200,scrollable:find.byType(Scrollable).first);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton,'Tạo hồ sơ PENDING')).onPressed,isNull);
     expect(client.calls,isEmpty);
   });

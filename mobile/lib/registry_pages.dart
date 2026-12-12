@@ -50,7 +50,7 @@ Map<String,String> parseRegistrationFields(String raw){
       if(v is! int||v<1||v>9007199254740991)invalid();
       fields[k]=v.toString();
     }else{
-      final s=bounded(v,256);
+      final s=bounded(v,k=='displayName'?80:256);
       if(['apiOrigin','pagesOrigin','imageOrigin','releaseOrigin'].contains(k)&&safeHttps(s,originOnly:true)==null)invalid();
       if(k=='neonAuthUrl'&&(!RegExp(r'^https://[a-z0-9-]+\.neonauth\.[a-z0-9.-]+\.neon\.(tech|build)/[A-Za-z0-9_-]+/auth/?$').hasMatch(s)||safeHttps(s)==null))invalid();
       if(k=='tursoUrl'&&!RegExp(r'^libsql://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.turso\.io$').hasMatch(s))invalid();
@@ -60,6 +60,12 @@ Map<String,String> parseRegistrationFields(String raw){
       fields[k]=s;
     }
   }
+  final origins={
+    for(final k in ['apiOrigin','pagesOrigin','imageOrigin','releaseOrigin']) fields[k]!,
+    Uri.parse(fields['neonAuthUrl']!).origin,
+  };
+  if(origins.length!=5||fields['imageBucket']==fields['releaseBucket']||
+    fields['imageWorker']==fields['releaseWorker']){invalid();}
   final logo=b['logoKey']==null?'':bounded(b['logoKey'],240);
   if(logo.isNotEmpty&&!RegExp(r'^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.(webp|png|jpg|jpeg)$').hasMatch(logo))invalid();
   fields['logoKey']=logo;
