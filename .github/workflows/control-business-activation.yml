@@ -45,5 +45,5 @@ jobs:
           FBMN_RESOLVER_LOOKUP_KEY: ${{ secrets.FBMN_RESOLVER_LOOKUP_KEY }}
         run: |
           set -euo pipefail
-          cp scripts/{control-activate,platform-runtime-proof,platform-provision-state}.mjs "$RUNNER_TEMP/fbmn-prisma-cli/"
+          cp scripts/{control-activate,control-relay-readiness,platform-runtime-proof,platform-provision-state}.mjs "$RUNNER_TEMP/fbmn-prisma-cli/"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/control-activate.mjs"
