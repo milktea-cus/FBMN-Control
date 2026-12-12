@@ -13,6 +13,25 @@ const markers=Object.freeze({
 export function classifyOrderLogs(raw){
  return Object.fromEntries(Object.entries(markers).map(([k,v])=>[k,v.test(raw)]));
 }
+// Inspect the documented NDJSON terminal separately from log payloads.
+export function classifyOrderLogPage(raw,truncated){
+ const lines=raw.split(/\r?\n/);
+ if(truncated)lines.pop(); // a capped final record may be incomplete
+ const logLines=[];
+ let terminal=false,malformed=false;
+ for(const line of lines){
+  if(!line.trim())continue;
+  let record;try{record=JSON.parse(line);}catch{malformed=true;continue;}
+  if(record?.type==='terminal'){
+   if(record.kind==='error')return {kind:'provider_error',truncated};
+   if(terminal)malformed=true;
+   terminal=true;
+  }else if(record?.type==='log'&&!terminal)logLines.push(line);
+  else malformed=true;
+ }
+ return {kind:terminal&&!truncated&&!malformed?'classified':'incomplete',truncated,
+  markers:classifyOrderLogs(logLines.join('\n'))};
+}
 export async function readOrderLogs(id,token,request=fetch){
  if(!/^cpv_[a-z0-9]+$/.test(id??'')||typeof token!=='string'||token.length<20)throw Error('order_log_input');
  let reader,status=0;
@@ -31,7 +50,7 @@ export async function readOrderLogs(id,token,request=fetch){
    if(size===262144){truncated=true;break;}
   }
   const raw=chunks.join('')+decoder.decode();
-  return {status,kind:'classified',truncated,markers:classifyOrderLogs(raw)};
+  return {status,...classifyOrderLogPage(raw,truncated)};
  }catch{return {status,kind:'unavailable'};}
  finally{if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}}
 }

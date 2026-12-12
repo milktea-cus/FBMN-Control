@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {verifyOrderReadiness,parseOrderProbeOutput} from './order-handoff-probe.mjs';
-import {classifyOrderLogs,readOrderLogs} from './order-handoff-logs.mjs';
+import {verifyOrderReadiness,parseOrderProbeOutput,orderProbeTimeoutMs} from './order-handoff-probe.mjs';
+import {classifyOrderLogs,classifyOrderLogPage,readOrderLogs} from './order-handoff-logs.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 const fixture='https://candidate.sin.prisma.build';
 const reply=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json',...headers}});
@@ -50,7 +50,7 @@ test('provider log inspection emits only fixed flags, with exact route and bound
  const x=await readOrderLogs('cpv_fixture',token,async(url,o)=>{
   assert.equal(url,'https://api.prisma.io/v1/deployments/cpv_fixture/logs');assert.equal(o.redirect,'error');
   assert.equal(o.headers.Authorization,'Bearer '+token);
-  return new Response('{"message":"FBMN_ORDER_CONFIGURATION_REFUSED '+token+'"}\n');
+  return new Response('{"type":"log","message":"FBMN_ORDER_CONFIGURATION_REFUSED '+token+'"}\n{"type":"terminal","kind":"end"}\n');
  });
  assert.equal(x.kind,'classified');assert.equal(x.markers.configRefused,true);assert.equal(x.markers.runtimeRefused,false);
  assert.ok(!JSON.stringify(x).includes(token));
@@ -59,4 +59,22 @@ test('provider log inspection emits only fixed flags, with exact route and bound
  const big=await readOrderLogs('cpv_fixture',token,async()=>new Response('x'.repeat(300000)));
  assert.equal(big.truncated,true);
  await assert.rejects(()=>readOrderLogs('../unsafe',token));
+});
+
+test('caller deadline covers the full worst-case retry budget for each mode',()=>{
+ assert.equal(orderProbeTimeoutMs('old'),301000);
+ assert.equal(orderProbeTimeoutMs('recovery'),301000);
+ assert.equal(orderProbeTimeoutMs('business'),685000);
+ assert.throws(()=>orderProbeTimeoutMs('unknown'));
+});
+test('terminal provider errors and incomplete pages never report a successful log read',async()=>{
+ const token='private-token-never-print-12345678';
+ const terminal=JSON.stringify({type:'terminal',kind:'error',message:token});
+ const log=JSON.stringify({type:'log',message:'FBMN_ORDER_CONFIGURATION_REFUSED'});
+ assert.deepEqual(await readOrderLogs('cpv_fixture',token,async()=>new Response(log+'\n'+terminal+'\n')),
+  {status:200,kind:'provider_error',truncated:false});
+ const incomplete=classifyOrderLogPage(log+'\n',false);
+ assert.equal(incomplete.kind,'incomplete');assert.equal(incomplete.markers.configRefused,true);
+ assert.equal(classifyOrderLogPage(log+'\n{"type":"terminal"',true).kind,'incomplete');
+ assert.equal(classifyOrderLogPage(log+'\n{"type":"terminal","kind":"end"}\n',false).kind,'classified');
 });

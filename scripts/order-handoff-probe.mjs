@@ -5,6 +5,14 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const pins=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const maxAttempts=16, requestTimeoutMs=8000, retryDelayMs=2000;
+// At most two requests per recovery/old attempt and five per business
+// attempt. Leave time for process startup, response parsing and final JSON.
+export function orderProbeTimeoutMs(mode){
+ const requests=mode==='business'?5:['old','recovery'].includes(mode)?2:0;
+ if(!requests)throw Error('order_probe_input');
+ return maxAttempts*requests*requestTimeoutMs+(maxAttempts-1)*retryDelayMs+15000;
+}
 const need=(v)=>{if(!v)throw Error('order_probe_input');};
 const kinds=new Set(['ready','http','transport','content_type','body_size','json','proof','input','child']);
 const stages=new Set(['input','readiness','commissioning','health','release','denied','paused','complete']);
@@ -20,7 +28,7 @@ export function validateProbeInput(x){
 export function parseOrderProbeOutput(raw){
  try{
   const x=JSON.parse(raw);
-  if(x&&Object.keys(x).sort().join(',')==='attempts,kind,stage,status'&&Number.isSafeInteger(x.attempts)&&x.attempts>=0&&x.attempts<=16&&
+  if(x&&Object.keys(x).sort().join(',')==='attempts,kind,stage,status'&&Number.isSafeInteger(x.attempts)&&x.attempts>=0&&x.attempts<=maxAttempts&&
    kinds.has(x.kind)&&stages.has(x.stage)&&Number.isInteger(x.status)&&x.status>=0&&x.status<=599&&
    (x.kind!=='ready'||x.stage==='complete'&&x.status===200&&x.attempts>=1))return x;
  }catch{}
@@ -29,7 +37,7 @@ export function parseOrderProbeOutput(raw){
 async function readJson(base,path,headers,request){
  let status=0,reader;
  try{
-  const r=await request(base+path,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json',...headers}});
+  const r=await request(base+path,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(requestTimeoutMs),headers:{Accept:'application/json',...headers}});
   status=r.status;
   if(r.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json'){
    await r.body?.cancel().catch(()=>{});return {status,kind:status===200?'content_type':'http'};
@@ -71,10 +79,10 @@ async function once(input,request){
 export async function verifyOrderReadiness(input,{request=fetch,pause=sleep}={}){
  validateProbeInput(input);
  let result;
- for(let attempts=1;attempts<=16;attempts++){
+ for(let attempts=1;attempts<=maxAttempts;attempts++){
   result={attempts,...await once(input,request)};
   if(result.kind==='ready')return result;
-  if(attempts<16)await pause(2000);
+  if(attempts<maxAttempts)await pause(retryDelayMs);
  }
  return result;
 }

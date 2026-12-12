@@ -13,7 +13,7 @@ import {verifyLiveApiService} from './production-api-service.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 import {validatePlan} from './first-schema-core.mjs';
 import {makeHandoffProof} from './order-handoff-boot.mjs';
-import {parseOrderProbeOutput} from './order-handoff-probe.mjs';
+import {parseOrderProbeOutput,orderProbeTimeoutMs} from './order-handoff-probe.mjs';
 import {readOrderLogs} from './order-handoff-logs.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 const repo='milktea-cus/FBMN-Control',environment='fbmn-instance-production',name='fbmn-order';
@@ -77,7 +77,7 @@ function probe(base,id,r,key,env){
  const mode=id===p.oldId?'old':id===r.business?'business':'recovery';
  const input={base,mode,...(mode==='business'?{key}:{})};
  const checked=spawnSync('node',[new URL('./order-handoff-probe.mjs',import.meta.url).pathname],{
-  env:{PATH:env.PATH,HOME:env.RUNNER_TEMP,CI:'true'},input:JSON.stringify(input),encoding:'utf8',timeout:210000,maxBuffer:16384
+  env:{PATH:env.PATH,HOME:env.RUNNER_TEMP,CI:'true'},input:JSON.stringify(input),encoding:'utf8',timeout:orderProbeTimeoutMs(mode),maxBuffer:16384
  });
  const result=parseOrderProbeOutput(checked.stdout);
  console.log('FBMN Order readiness '+JSON.stringify({version:id,location:base===p.origin?'live':'candidate',
