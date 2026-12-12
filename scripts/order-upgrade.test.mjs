@@ -37,7 +37,7 @@ test('scheduler only contacts fixed Control and NPP targets, retries read once, 
  const calls=[];
  const r=await runSchedule(async(url,opts)=>{
   calls.push({url,method:opts.method});
-  assert.equal(opts.redirect,'error');assert.equal(opts.body,undefined);assert.equal(opts.headers.Authorization,undefined);
+  assert.equal(opts.redirect,'manual');assert.equal(opts.body,undefined);assert.equal(opts.headers.Authorization,undefined);
   if(url.endsWith('/readyz'))return calls.length===1?Response.json({error:'service_unavailable'},{status:503}):Response.json({status:'ready'});
   assert.equal(url,'https://mzp3zeom4lzm4lze5j4c71y3.sin.prisma.build/maintenance/tick');
   return Response.json({status:'synced'});
