@@ -55,8 +55,11 @@ test('audit probes only exact pinned live targets, bounded quiet interval, no wr
 });
 test('audit uses a separate concurrency group from production handoff',()=>{
  const workflow=readFileSync(new URL('../.github/workflows/order-first-npp.yml',import.meta.url),'utf8');
- const [handoff,audit]=workflow.split('\n  audit:\n');
- assert.ok(audit);
+ const [handoff,afterAudit]=workflow.split('\n  audit:\n');
+ assert.ok(afterAudit);
+ const [audit,upgrade]=afterAudit.split('\n  upgrade:\n');
+ assert.ok(audit&&upgrade);
+ assert.match(upgrade,/group: fbmn-first-schema\n/);
  assert.match(handoff,/group: fbmn-first-schema\n/);
  assert.match(audit,/group: fbmn-order-live-audit\n/);
  assert.doesNotMatch(audit,/group: fbmn-first-schema\n/);
