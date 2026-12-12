@@ -1,6 +1,8 @@
 // Read only the exact provider-owned deployment's logs, bounded and classified.
 // Never emit provider lines, arbitrary JSON, credentials or stack traces.
 const markers=Object.freeze({
+ bootStarted:/\bFBMN_ORDER_BOOT_STARTED\b/,
+ configVerified:/\bFBMN_ORDER_CONFIGURATION_VERIFIED\b/,
  configRefused:/\bFBMN_ORDER_CONFIGURATION_REFUSED\b/,
  runtimeRefused:/\bFBMN_ORDER_RUNTIME_REFUSED\b/,
  recoveryReady:/\bFBMN_ORDER_RECOVERY_READY\b/,
@@ -30,7 +32,7 @@ export function classifyOrderLogPage(raw,truncated){
   else malformed=true;
  }
  return {kind:terminal&&!truncated&&!malformed?'classified':'incomplete',truncated,
-  markers:classifyOrderLogs(logLines.join('\n'))};
+  records:logLines.length,markers:classifyOrderLogs(logLines.join('\n'))};
 }
 export async function readOrderLogs(id,token,request=fetch){
  if(!/^cpv_[a-z0-9]+$/.test(id??'')||typeof token!=='string'||token.length<20)throw Error('order_log_input');

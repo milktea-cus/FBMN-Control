@@ -40,6 +40,7 @@ jobs:
         run: |
           node --experimental-sqlite --input-type=module -e 'import{registryPlan}from"./scripts/first-schema-registry.mjs";import{writeFileSync}from"node:fs";writeFileSync(process.env.RUNNER_TEMP+"/fbmn-first-schema-plan.json",JSON.stringify(registryPlan(process.env.GITHUB_SHA)))'
           bash scripts/build-production-api.sh "$PWD" "$RUNNER_TEMP/fbmn-first-schema-plan.json"
+          bun scripts/order-handoff-launcher-smoke.mjs
           bash scripts/setup-first-schema-sdk.sh
           bash scripts/pack-first-schema.sh
       - name: Retain exactly the tested production API and deployment SDK

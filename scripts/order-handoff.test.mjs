@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {generateKeyPairSync} from 'node:crypto';
-import {readReceipt,validateHistory,desiredVariables,verifyHandoffPhase} from './order-handoff.mjs';
+import {readReceipt,validateHistory,desiredVariables,verifyHandoffPhase,mayReplaceFailedRecovery,failedRecoveryId} from './order-handoff.mjs';
 import {makeHandoffProof,verifyHandoffProof} from './order-handoff-boot.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 test('only exact independently retained Order versions may be promoted or retired',()=>{
@@ -50,4 +50,13 @@ test('early enrollment variable does not block read-only preparation or authoriz
  assert.doesNotThrow(()=>verifyHandoffPhase('activate',ready,ready.recovery,supplied));
  const live=readReceipt({...ready,business:'cpv_business'});
  assert.throws(()=>verifyHandoffPhase('prepare',live,live.business,supplied));
+});
+
+test('only the independently observed broken non-live recovery can be replaced',()=>{
+ const r=readReceipt({sourceSha:p.sourceSha,recovery:failedRecoveryId,business:null});
+ assert.equal(mayReplaceFailedRecovery('prepare',r,p.oldId),true);
+ assert.equal(mayReplaceFailedRecovery('prepare',r,failedRecoveryId),false);
+ assert.equal(mayReplaceFailedRecovery('activate',r,p.oldId),false);
+ assert.equal(mayReplaceFailedRecovery('prepare',{...r,recovery:'cpv_other'},p.oldId),false);
+ assert.equal(mayReplaceFailedRecovery('prepare',{...r,business:'cpv_business'},p.oldId),false);
 });
