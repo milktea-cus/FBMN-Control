@@ -7,6 +7,9 @@ test('pinned log.text yields fixed exception/exit/source evidence, never arbitra
  const page=classifyOrderLogPage(encode('TypeError: '+sentinel+'\n at /bundle/order-runtime-boot.mjs:81:17\n at /tmp/private-user.js:99:22\nProcess exited with code 1\nFBMN_ORDER_CONFIGURATION_VERIFIED'),false);
  assert.equal(page.kind,'classified');assert.equal(page.records,1);
  assert.equal(page.markers.configVerified,true);
+ const normalized=classifyOrderLogPage(encode('FBMN_ORDER_LAUNCH_PORT_NORMALIZED\nFBMN_ORDER_LAUNCH_NEON_NORMALIZED'),false);
+ assert.equal(normalized.markers.launchPortNormalized,true);assert.equal(normalized.markers.launchNeonNormalized,true);
+ assert.equal(normalized.markers.recoveryReady,false);
  assert.deepEqual(page.evidence.exceptions,['TypeError']);
  assert.deepEqual(page.evidence.exitCodes,[1]);
  assert.deepEqual(page.evidence.frames,[{file:'order-runtime-boot.mjs',line:81,column:17}]);
