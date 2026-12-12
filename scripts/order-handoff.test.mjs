@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {generateKeyPairSync} from 'node:crypto';
 import {readReceipt,validateHistory,desiredVariables} from './order-handoff.mjs';
+import {makeHandoffProof,verifyHandoffProof} from './order-handoff-boot.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 test('only exact independently retained Order versions may be promoted or retired',()=>{
  const r=readReceipt(null);
@@ -29,4 +30,12 @@ test('runtime variables use only Order pins and independently durable credential
  for(const k of ['DATABASE_URL','TURSO_AUTH_TOKEN','FBMN_CONTROL_ENROLLMENT_SECRET','FBMN_CUSTOMER_FCM_SERVICE_ACCOUNT'])assert.ok(!Object.hasOwn(v,k));
  assert.throws(()=>desiredVariables({...keys,FBMN_ORDER_CONTROL_WRAP_KEY:'bad'},relay));
  assert.throws(()=>desiredVariables(keys,'bad'));
+ assert.throws(()=>desiredVariables(keys,key));
+ const plan={instance:'fbmn-order',sourceSha:p.sourceSha};
+ const proof=makeHandoffProof('business',p.sourceSha,v);
+ assert.equal(verifyHandoffProof(proof,plan,v),'business');
+ assert.throws(()=>verifyHandoffProof({...proof,mode:'recovery'},plan,v));
+ assert.throws(()=>verifyHandoffProof(proof,{...plan,sourceSha:'a'.repeat(40)},v));
+ for(const k of Object.keys(v))assert.throws(()=>verifyHandoffProof(proof,plan,{...v,[k]:'changed'}));
+ assert.ok(!JSON.stringify(proof).includes(key));
 });

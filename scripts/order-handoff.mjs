@@ -1,6 +1,6 @@
 // Use the existing Control platform credentials only inside this protected
 // owner/main workflow. Order DB schema and all existing secrets remain intact.
-import {readFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,copyFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
@@ -12,6 +12,7 @@ import {verifyProject,verifyBranch,verifyMainCi} from './prisma-service-prepare.
 import {verifyLiveApiService} from './production-api-service.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 import {validatePlan} from './first-schema-core.mjs';
+import {makeHandoffProof} from './order-handoff-boot.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 const repo='milktea-cus/FBMN-Control',environment='fbmn-instance-production',name='fbmn-order';
 const api='https://api.github.com/repos/'+repo+'/environments/'+environment;
@@ -45,7 +46,7 @@ export function validateHistory(history,live,r){
  need(allowed.includes(live)&&active.some(v=>v.id===live)&&active.every(v=>allowed.includes(v.id)),'order_history');
 }
 export function desiredVariables(keys,relay){
- need(secret(relay)&&secret(keys.FBMN_ORDER_CONTROL_WRAP_KEY)&&edge(keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY)&&vapid(keys.FBMN_ORDER_WEB_PUSH_VAPID_JWK),'order_credentials');
+ need(secret(relay)&&secret(keys.FBMN_ORDER_CONTROL_WRAP_KEY)&&relay!==keys.FBMN_ORDER_CONTROL_WRAP_KEY&&edge(keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY)&&vapid(keys.FBMN_ORDER_WEB_PUSH_VAPID_JWK),'order_credentials');
  return {FBMN_PRODUCTION_ENABLED:'true',FBMN_EXPECTED_TURSO_URL:p.database,
   FBMN_EXPECTED_NEON_AUTH_URL:p.neon,FBMN_EXPECTED_AUTH_ORIGIN:p.pages,
   FBMN_EXPECTED_IMAGE_ORIGIN:p.image,FBMN_CONTROL_ORIGIN:p.control,
@@ -74,9 +75,9 @@ async function probe(base,id,r,key){
     if(id===r.business){
      const live=await status(base,'/healthz'),proof=await status(base,'/api/v1/release-check',
        {Origin:p.pages,'X-Tando-Client':'web','X-Tando-Push-Edge':key});
-     const denied=await status(base,'/api/v1/release-check');
+     const denied=await status(base,'/api/v1/release-check'),paused=await status(base,'/api/v1/me');
      if(live.status===200&&live.revision===p.sourceSha&&proof.status===200&&
-       proof.value?.revision===p.sourceSha&&proof.value?.webPush==='ready'&&denied.status===403)return;
+       proof.value?.revision===p.sourceSha&&proof.value?.webPush==='ready'&&denied.status===403&&paused.status===503&&paused.value?.error==='npp_paused')return;
     }else{
      const proof=await status(base,'/api/v1/commissioning'),v=proof.value;
      if(proof.status===200&&v?.status==='ready'&&v.instance===name&&
@@ -199,7 +200,9 @@ async function main(env){
    let id=record[field];
    if(!id){
     await recheck();
-    const result=await sdk.deploy({appId:p.serviceId,strategy:new PreBuilt({appPath,entrypoint:'order-'+field+'.mjs'}),
+    copyFileSync(new URL('./order-handoff-boot.mjs',import.meta.url),join(appPath,'order-handoff-boot.mjs'));
+    writeFileSync(join(appPath,'order-handoff-proof.json'),JSON.stringify(makeHandoffProof(field,p.sourceSha,wanted)),{mode:0o600});
+    const result=await sdk.deploy({appId:p.serviceId,strategy:new PreBuilt({appPath,entrypoint:'order-handoff-boot.mjs'}),
       portMapping:{http:8080},skipPromote:true,timeoutSeconds:180,signal:AbortSignal.timeout(240000)});
     need(result.isOk(),'order_deploy_unknown');
     const d=result.value;id=d.deploymentId;
