@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: milktea-cus/FBMN-Order
-          ref: e48f34c9836a901dba5198618b5044acd2387355
+          ref: 70d8402e09cd99091087e6cb14c18b15d4be6f9f
           path: order
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -46,6 +46,6 @@ jobs:
       - name: Generate exact reviewed Order schema plan for local rehearsal
         working-directory: order
         run: |
-          node --experimental-sqlite --input-type=module -e 'import{orderPlan}from"./backend/scripts/first-schema-plan.mjs";import{writeFileSync}from"node:fs";writeFileSync(process.env.RUNNER_TEMP+"/order-runtime-plan.json",JSON.stringify(orderPlan("e48f34c9836a901dba5198618b5044acd2387355")))'
+          node --experimental-sqlite --input-type=module -e 'import{orderPlan}from"./backend/scripts/first-schema-plan.mjs";import{writeFileSync}from"node:fs";writeFileSync(process.env.RUNNER_TEMP+"/order-runtime-plan.json",JSON.stringify(orderPlan("70d8402e09cd99091087e6cb14c18b15d4be6f9f")))'
       - name: Boot actual production Order modules and verify HTTP with local DB only
         run: bun "$GITHUB_WORKSPACE/control/scripts/order-runtime-rehearsal.mjs" "$GITHUB_WORKSPACE/order/backend" "$RUNNER_TEMP/order-runtime-plan.json"
