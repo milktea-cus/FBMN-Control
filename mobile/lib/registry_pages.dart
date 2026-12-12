@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'control_api.dart';
@@ -24,6 +25,68 @@ const numericInventory={'repoId','repoOwnerId','releaseIssue','releaseActorId'};
 const requiredInventory=['displayName','repoFullName','repoId','repoOwnerId','repoOwnerType','releaseActorId','releaseIssue','apiOrigin','prismaWorkspaceId','prismaProjectId','prismaServiceId',
   'tursoUrl','databaseProjectId','databaseId','cloudflareAccountId','pagesProject','pagesOrigin','imageWorker','imageBucket','imageOrigin',
   'releaseWorker','releaseBucket','releaseOrigin','neonProjectId','neonAuthUrl','firebaseAdminProjectId','firebaseAdminAppId','adminApplicationId','adminSignerSha256'];
+
+// Accept only the public registry create payload. Import is form input, not
+// evidence, authority, registry backup recovery, or an automatic write.
+Map<String,String> parseRegistrationFields(String raw){
+  Never invalid()=>throw const FormatException('Invalid registration metadata');
+  if(raw.length>32768||utf8.encode(raw).length>32768)invalid();
+  final b=jsonDecode(raw);
+  if(b is! Map<String,dynamic>||b.length!=5||
+     !['instanceId','inventory','verificationRef','logoKey','contact'].every(b.containsKey)){invalid();}
+  final inv=b['inventory'];
+  if(inv is! Map<String,dynamic>||inv.length!=requiredInventory.length||
+    !requiredInventory.every(inv.containsKey)){invalid();}
+  String bounded(Object? value,int max){
+    if(value is! String||value.isEmpty||value.length>max||value.trim()!=value||RegExp(r'[\x00-\x1f\x7f]').hasMatch(value))invalid();
+    return value;
+  }
+  final id=bounded(b['instanceId'],63),ref=bounded(b['verificationRef'],100);
+  if(!RegExp(r'^[a-z][a-z0-9-]{1,62}$').hasMatch(id)||!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(ref))invalid();
+  final fields=<String,String>{'instanceId':id,'verificationRef':ref};
+  // Mirror the required inventoryFor fields. Registry remains authoritative
+  // for validation, provider attestation and resource uniqueness.
+  const resourceIds={'prismaWorkspaceId','prismaProjectId','prismaServiceId',
+    'pagesProject','imageWorker','imageBucket','releaseWorker','releaseBucket',
+    'neonProjectId','firebaseAdminProjectId','databaseProjectId','databaseId'};
+  final resourceId=RegExp(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$');
+  final legacy=RegExp(r'tando|tan-do|ik5uf7pptx22qo81b0vzfr2e',caseSensitive:false);
+  for(final k in requiredInventory){
+    final v=inv[k];
+    if(numericInventory.contains(k)){
+      if(v is! int||v<1||v>9007199254740991)invalid();
+      fields[k]=v.toString();
+    }else{
+      final s=bounded(v,k=='displayName'?80:256);
+      if(legacy.hasMatch(s))invalid();
+      if(resourceIds.contains(k)&&!resourceId.hasMatch(s))invalid();
+      if(k=='repoFullName'&&!RegExp(r'^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$').hasMatch(s))invalid();
+      if(k=='adminApplicationId'&&(!RegExp(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$').hasMatch(s)||
+        ['vn.fbmn.order','vn.fbmn.control'].contains(s))){invalid();}
+      if(k=='firebaseAdminAppId'&&!RegExp(r'^1:\d+:android:[a-f0-9]+$').hasMatch(s))invalid();
+      if(['apiOrigin','pagesOrigin','imageOrigin','releaseOrigin'].contains(k)&&safeHttps(s,originOnly:true)==null)invalid();
+      if(k=='neonAuthUrl'&&(!RegExp(r'^https://[a-z0-9-]+\.neonauth\.[a-z0-9.-]+\.neon\.(tech|build)/[A-Za-z0-9_-]+/auth/?$').hasMatch(s)||safeHttps(s)==null))invalid();
+      if(k=='tursoUrl'&&!RegExp(r'^libsql://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.turso\.io$').hasMatch(s))invalid();
+      if(k=='repoOwnerType'&&!['User','Organization'].contains(s))invalid();
+      if(k=='adminSignerSha256'&&!RegExp(r'^[a-f0-9]{64}$').hasMatch(s))invalid();
+      if(k=='cloudflareAccountId'&&!RegExp(r'^[a-f0-9]{32}$').hasMatch(s))invalid();
+      fields[k]=s;
+    }
+  }
+  if((fields['repoOwnerType']=='User')!=(fields['repoOwnerId']==fields['releaseActorId']))invalid();
+  final origins={
+    for(final k in ['apiOrigin','pagesOrigin','imageOrigin','releaseOrigin']) fields[k]!,
+    Uri.parse(fields['neonAuthUrl']!).origin,
+  };
+  if(origins.length!=5||fields['imageBucket']==fields['releaseBucket']||
+    fields['imageWorker']==fields['releaseWorker']){invalid();}
+  final logo=b['logoKey']==null?'':bounded(b['logoKey'],240);
+  if(logo.isNotEmpty&&!RegExp(r'^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.(webp|png|jpg|jpeg)$').hasMatch(logo))invalid();
+  fields['logoKey']=logo;
+  fields['contact']=b['contact']==null?'':bounded(b['contact'],200);
+  return fields;
+}
+
 const commandsVi={'PAUSE':'Tạm dừng NPP','RESUME':'Mở lại NPP','OWNER_LOCK':'Khóa Owner','OWNER_UNLOCK':'Mở khóa Owner',
   'OWNER_INVITE':'Mời Owner','OWNER_REPLACE':'Chuyển Owner'};
 String stateLabel(Object? state)=>switch(state){
@@ -155,6 +218,25 @@ class _CreatePageState extends State<CreatePage>{
       if(k=='repoOwnerType'&&!{'User','Organization'}.contains(v.trim()))return 'Nhập User hoặc Organization';
       return null;
     }));
+  Future<void> importRegistration()async{
+    if(busy)return;
+    setState((){busy=true;error=null;});
+    try{
+      final data=await Clipboard.getData(Clipboard.kTextPlain);
+      if(!mounted)return;
+      final parsed=parseRegistrationFields(data?.text??'');
+      if(fields.values.any((c)=>c.text.isNotEmpty)){
+        if(!await confirm(context,'Thay dữ liệu đã nhập?','Chỉ điền lại các trường hồ sơ, chưa lưu hoặc tạo NPP.'))return;
+      }
+      if(!mounted)return;
+      setState((){
+        for(final e in parsed.entries){fields[e.key]!.text=e.value;}
+        verified=false;
+      });
+    }catch(_){
+      if(mounted)setState(()=>error='Clipboard không chứa hồ sơ JSON hợp lệ. Không dán mật khẩu, token hoặc mã ghép nối.');
+    }finally{if(mounted)setState(()=>busy=false);}
+  }
   Future<void> submit()async{
     if(busy||!verified||form.currentState?.validate()!=true)return;
     setState((){busy=true;error=null;});
@@ -172,6 +254,10 @@ class _CreatePageState extends State<CreatePage>{
   }
   @override Widget build(BuildContext context)=>Scaffold(appBar:AppBar(title:const Text('Tạo hồ sơ NPP')),body:Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
     const Text('Nhập metadata đã xác minh một lần; Control sinh cấu hình repo/backend từ hồ sơ này. Không nhập mật khẩu, token, private key hay URL kèm secret. ID và đích hạ tầng không thể đổi tùy ý.'),
+    const SizedBox(height:12),
+    OutlinedButton.icon(key:const ValueKey('import-registration'),onPressed:busy?null:importRegistration,
+      icon:const Icon(Icons.content_paste),label:const Text('Dán hồ sơ JSON')),
+    const Text('Dán hồ sơ từ repo NPP đã kiểm tra. Xem lại dữ liệu, đánh dấu xác nhận rồi tạo hồ sơ PENDING.'),
     const SizedBox(height:16),field('instanceId','ID NPP bất biến (ví dụ fbmn-mien-nam)'),
     for(final k in requiredInventory)field(k,fieldLabels[k]??k),
     field('logoKey','Đường dẫn ảnh logo công khai',optional:true),field('contact','Liên hệ',optional:true),
