@@ -13,6 +13,7 @@ import {verifyLiveApiService,previousControl} from './production-api-service.mjs
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 import {configurationDigest} from './platform-runtime-proof.mjs';
 import {parseReceipts} from './platform-provision-state.mjs';
+import {relayOrigin,parseProbeOutput} from './control-relay-readiness.mjs';
 const repo='milktea-cus/FBMN-Control',envName='fbmn-instance-production',name='fbmn-control',pin=pinFor(name);
 const api='https://api.github.com/repos/'+repo+'/environments/'+envName;
 const schema='f94d5551748476e3079d4f23815332000de680d32a759fb73430ebb034bdaa1b';
@@ -20,7 +21,7 @@ const old=Object.freeze({id:'cpv_d9o0o11tlks8v4a7af5eb1re',sourceSha:'a7ee23c785
 const roleSource='95c296c5b0eeea2b0568cef74272f27a05b672c5';
 const roles=Object.freeze({
  'fbmn-resolver':{projectId:'proj_ey2follam398fl58010khks6',branchId:'br_hqnxp0xz2u88cca3z6zm7gni',serviceId:'cps_cfa7z25cak13yhu4ooruzsdw',deploymentId:'cpv_d4sc275k8vofwfsy8c9xhvjf',origin:'https://cfa7z25cak13yhu4ooruzsdw.sin.prisma.build'},
- 'fbmn-relay':{projectId:'proj_zv80yf07otrxi65lonb8f031',branchId:'br_gm5bl99tx73iax0kg83x5zfn',serviceId:'cps_n2bixfpxboeo1wg6u3kyc1v9',deploymentId:'cpv_ijjvk3utabke45xgfx1t22bq',origin:'https://n2bixfpxboeo1wg6u3kyc1v9.sin.prisma.build'}
+ 'fbmn-relay':{projectId:'proj_zv80yf07otrxi65lonb8f031',branchId:'br_gm5bl99tx73iax0kg83x5zfn',serviceId:'cps_n2bixfpxboeo1wg6u3kyc1v9',deploymentId:'cpv_ijjvk3utabke45xgfx1t22bq',origin:relayOrigin}
 });
 const receiptName='FBMN_CONTROL_ACTIVATION_RECEIPT';
 const need=(ok,code)=>{if(!ok)throw Error(code);};
@@ -114,7 +115,16 @@ async function main(env){
   need(app.id===p.serviceId&&canonical(app.projectId)===canonical(p.projectId)&&app.name===n&&app.region==='ap-southeast-1'&&app.latestDeploymentId===p.deploymentId&&origin(app.appEndpointDomain)===p.origin,'activation_role_live');
   need((await requestStatus(p.origin,'/health')).value?.ok===true,'activation_role_live');
  }
- need((await requestStatus(roles['fbmn-relay'].origin,'/readyz')).value?.status==='ready','activation_relay_ready');
+ // The Node CI probe observed 200/ready while the one-shot activation
+ // probe repeatedly failed. Use that verified HTTP runtime and bounded
+ // retries; exact provider identity and both /health checks above remain.
+ // The child receives no GitHub, Prisma, Turso or Resolver credentials.
+ const checked=spawnSync('node',[new URL('./control-relay-readiness.mjs',import.meta.url).pathname],{
+  env:{PATH:env.PATH,HOME:env.RUNNER_TEMP,CI:'true'},encoding:'utf8',timeout:75000,maxBuffer:16384
+ });
+ const readiness=parseProbeOutput(checked.stdout);
+ console.log('FBMN Relay readiness '+JSON.stringify(readiness??{kind:'probe_failed'}));
+ need(checked.status===0&&readiness?.kind==='ready'&&readiness.status===200,'activation_relay_ready');
  let record=readReceipt(null,env.GITHUB_SHA),exists=false;
  async function readState(){
   const x=await gh('/variables/'+receiptName,gt);if(x===null)return readReceipt(null,env.GITHUB_SHA);

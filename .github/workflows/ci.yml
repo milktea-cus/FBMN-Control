@@ -20,24 +20,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Temporary read-only Relay incident probe (no credentials)
-        if: github.event_name == 'pull_request' && github.head_ref == 'fix/lot06e-relay-readiness' && github.event.pull_request.head.repo.full_name == 'milktea-cus/FBMN-Control'
-        continue-on-error: true
-        run: |
-          node --input-type=module <<'JS'
-          for (const path of ['/health','/readyz']) {
-            try {
-              const r=await fetch('https://n2bixfpxboeo1wg6u3kyc1v9.sin.prisma.build'+path,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000),headers:{Accept:'application/json'}});
-              const reader=r.body?.getReader(); let size=0; const chunks=[];
-              try { if(reader) for(;;){const x=await reader.read();if(x.done)break;size+=x.value.byteLength;if(size>4096)throw Error('oversize');chunks.push(x.value);} }
-              finally {await reader?.cancel().catch(()=>{});reader?.releaseLock();}
-              let b;try{b=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{}
-              const known=['ready','not_ready','unavailable','forbidden','rate_limited'];
-              const result=b?.ok===true?'ok':known.includes(b?.status)?b.status:known.includes(b?.error)?b.error:'other';
-              console.log(JSON.stringify({path,status:r.status,json:r.headers.get('content-type')?.includes('application/json')===true,result}));
-            } catch {console.log(JSON.stringify({path,result:'request_failed'}));}
-          }
-          JS
       - name: Install locked dependencies
         run: npm ci
       - name: Validate isolated schema and test
