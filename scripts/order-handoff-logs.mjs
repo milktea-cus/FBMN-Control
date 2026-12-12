@@ -1,5 +1,6 @@
 // Read only the exact provider-owned deployment's logs, bounded and classified.
 // Never emit provider lines, arbitrary JSON, credentials or stack traces.
+import {captureOrderLog,incidentVersion} from './order-log-seal.mjs';
 const markers=Object.freeze({
  bootStarted:/\bFBMN_ORDER_BOOT_STARTED\b/,
  configVerified:/\bFBMN_ORDER_CONFIGURATION_VERIFIED\b/,
@@ -72,7 +73,8 @@ export async function readOrderLogs(id,token,request=fetch){
  if(!/^cpv_[a-z0-9]+$/.test(id??'')||typeof token!=='string'||token.length<20)throw Error('order_log_input');
  let reader,status=0;
  try{
-  const r=await request('https://api.prisma.io/v1/deployments/'+id+'/logs',{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000),
+  const full=process.env.FBMN_ORDER_CAPTURE_LOG==='1'&&id===incidentVersion;
+  const r=await request('https://api.prisma.io/v1/deployments/'+id+'/logs'+(full?'?from_start=true':''),{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000),
    headers:{Authorization:'Bearer '+token,Accept:'application/x-ndjson, application/json'}});
   status=r.status;
   if(!r.ok){await r.body?.cancel().catch(()=>{});return {status,kind:'http'};}
@@ -86,7 +88,10 @@ export async function readOrderLogs(id,token,request=fetch){
    if(size===262144){truncated=true;break;}
   }
   const raw=chunks.join('')+decoder.decode();
-  return {status,...classifyOrderLogPage(raw,truncated)};
+  const result={status,...classifyOrderLogPage(raw,truncated)};
+  try{if(captureOrderLog(id,raw,truncated))result.diagnosticCaptured=true;}
+  catch{result.diagnosticCaptured=false;}
+  return result;
  }catch{return {status,kind:'unavailable'};}
  finally{if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}}
 }

@@ -50,6 +50,7 @@ jobs:
         run: |
           node --input-type=module -e 'import{readFileSync}from"node:fs";import{fetchVerifiedApiArchive}from"./scripts/fetch-first-schema-ci.mjs";const p=JSON.parse(readFileSync("scripts/order-handoff-target.json"));await fetchVerifiedApiArchive({...process.env,GITHUB_REPOSITORY:p.repo,GITHUB_REPOSITORY_ID:String(p.repoId),GITHUB_SHA:p.sourceSha},"fbmn-order")'
       - name: Prepare or activate the existing Order service
+        id: runtime
         env:
           GH_TOKEN: ${{ github.token }}
           FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
@@ -58,7 +59,17 @@ jobs:
           FBMN_ORDER_CONTROL_WRAP_KEY: ${{ secrets.FBMN_ORDER_CONTROL_WRAP_KEY }}
           FBMN_ORDER_WEB_PUSH_EDGE_KEY: ${{ secrets.FBMN_ORDER_WEB_PUSH_EDGE_KEY }}
           FBMN_ORDER_WEB_PUSH_VAPID_JWK: ${{ secrets.FBMN_ORDER_WEB_PUSH_VAPID_JWK }}
+          FBMN_ORDER_CAPTURE_LOG: '1'
         run: |
           set -euo pipefail
-          cp scripts/{order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
+          cp scripts/{order-handoff.mjs,order-handoff-boot.mjs,order-handoff-probe.mjs,order-handoff-logs.mjs,order-log-seal.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
           bun "$RUNNER_TEMP/fbmn-prisma-cli/order-handoff.mjs"
+      - name: Retain encrypted incident evidence only
+        if: failure() && steps.runtime.outcome == 'failure' && github.event.comment.body == format('/prepare fbmn order {0}', github.sha)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fbmn-order-diagnostic-${{ github.run_id }}
+          path: ${{ runner.temp }}/fbmn-order-diagnostic.json
+          retention-days: 1
+          if-no-files-found: ignore
+          compression-level: 0
