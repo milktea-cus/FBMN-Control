@@ -76,9 +76,9 @@ test('only the independently observed broken non-live recovery can be replaced',
  assert.equal(mayReplaceFailedRecovery('prepare',{...r,recovery:'cpv_other'},p.oldId),false);
  assert.equal(mayReplaceFailedRecovery('prepare',{...r,sourceSha:'a'.repeat(40)},p.oldId),false);
  assert.equal(mayReplaceFailedRecovery('prepare',{...r,recovery:'cpv_hxsr3kuxx25hiwd20lpg28n6'},p.oldId),false);
- const failed={stage:'readiness',kind:'http',status:502,attempts:16};
+ const failed={stage:'readiness',kind:'http',status:502,attempts:16,readiness502s:16};
  assert.equal(failedRecoveryProbe(failed),true);
- for(const x of [null,{...failed,status:503},{...failed,attempts:1},{...failed,kind:'transport'},{...failed,stage:'commissioning'}])
+ for(const x of [null,{...failed,status:503},{...failed,attempts:1},{...failed,kind:'transport'},{...failed,stage:'commissioning'},{...failed,readiness502s:15},{...failed,readiness502s:undefined}])
   assert.equal(failedRecoveryProbe(x),false);
  assert.equal(mayReplaceFailedRecovery('prepare',{...r,business:'cpv_business'},p.oldId),false);
 });

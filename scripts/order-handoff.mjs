@@ -64,7 +64,7 @@ export async function transitionOrderSource(mode,record,{inspect,probeFailed,sto
   const result=await probeFailed(detail);
   // An old-source proof mismatch, transport failure, or healthy response is
   // not evidence that this version may be retired. Require the observed 502.
-  need(result?.stage==='readiness'&&result.kind==='http'&&result.status===502&&result.attempts===16,'order_prior_readiness_changed');
+  need(failedRecoveryProbe(result),'order_prior_readiness_changed');
  }
  detail=await inspectExact();
  if(detail.status!=='stopped')await stop(previousOrderRecovery);
@@ -93,7 +93,7 @@ export function mayReplaceFailedRecovery(mode,record,live){
   record.sourceSha===p.sourceSha&&record.recovery===failedRecoveryId&&record.business===null&&live===p.oldId;
 }
 export function failedRecoveryProbe(result){
- return result?.stage==='readiness'&&result.kind==='http'&&result.status===502&&result.attempts===16;
+ return result?.stage==='readiness'&&result.kind==='http'&&result.status===502&&result.attempts===16&&result.readiness502s===16;
 }
 export function verifyHandoffPhase(mode,record,live,existing){
  need(record.sourceSha===p.sourceSha||(mode==='prepare'&&isPreviousOrderReceipt(record)&&live===p.oldId),'order_source_transition');
@@ -128,7 +128,7 @@ function probe(base,id,r,key,env){
  });
  const result=parseOrderProbeOutput(checked.stdout);
  console.log('FBMN Order readiness '+JSON.stringify({version:id,location:base===p.origin?'live':'candidate',
-  ...(result??{attempts:0,status:0,kind:'child',stage:'input'})}));
+  ...(result??{attempts:0,readiness502s:0,status:0,kind:'child',stage:'input'})}));
  if(checked.status!==0||result?.kind!=='ready')throw Object.assign(Error('order_readiness'),{readiness:checked.status===1?result:null});
 }
 function candidateOrigin(value){

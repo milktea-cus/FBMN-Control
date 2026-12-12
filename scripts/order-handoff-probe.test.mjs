@@ -14,7 +14,7 @@ test('isolated HTTP probe retries and verifies exact recovery receipt',async()=>
   if(++n===1)throw Error('private transport detail');
   return url.endsWith('/readyz')?reply({status:'ready'}):reply(recovery);
  }});
- assert.deepEqual(r,{attempts:2,stage:'complete',kind:'ready',status:200});
+ assert.deepEqual(r,{attempts:2,readiness502s:0,stage:'complete',kind:'ready',status:200});
  assert.deepEqual(parseOrderProbeOutput(JSON.stringify(r)),r);
 });
 test('wrong source, missing readiness and unsafe domains remain blocked',async()=>{
@@ -26,10 +26,40 @@ test('wrong source, missing readiness and unsafe domains remain blocked',async()
   [async()=>new Response('x'.repeat(4097),{headers:{'Content-Type':'application/json'}}),'readiness','body_size',200],
  ]){
   const r=await verifyOrderReadiness(args,{request,pause:async()=>{}});
-  assert.deepEqual(r,{attempts:16,stage,kind,status});
+  assert.deepEqual(r,{attempts:16,readiness502s:stage==='readiness'&&kind==='http'&&status===502?16:0,stage,kind,status});
  }
  await assert.rejects(()=>verifyOrderReadiness({...args,base:'https://evil.example'},{request:()=>{throw Error('unexpected');}}));
  assert.equal(parseOrderProbeOutput('{"attempts":1,"kind":"ready","stage":"complete","status":200,"raw":"secret"}'),null);
+});
+test('retirement evidence counts every actual readiness 502, never mixed probe outcomes',async()=>{
+ const args={base:fixture,mode:'recovery'},http502=()=>new Response('upstream failure',{status:502});
+ const all=await verifyOrderReadiness(args,{request:async()=>http502(),pause:async()=>{}});
+ assert.equal(all.readiness502s,16);
+ assert.deepEqual(parseOrderProbeOutput(JSON.stringify(all)),all);
+ for(const first of [
+  async()=>{throw Error('fixture transport');},
+  async()=>reply({},503),
+  async()=>reply({status:'ready'}),
+  async()=>new Response(new ReadableStream({start(c){c.error(Error('fixture interrupted body'));}}),
+   {status:502,headers:{'Content-Type':'application/json'}}),
+  async()=>new Response('x'.repeat(4097),{status:502,headers:{'Content-Type':'application/json'}})
+ ]){
+  let attempts=0;
+  const mixed=await verifyOrderReadiness(args,{pause:async()=>{},request:async url=>{
+   if(!url.endsWith('/readyz'))return reply({...recovery,sourceSha:'0'.repeat(40)});
+   return ++attempts===1?first():http502();
+  }});
+  assert.deepEqual(mixed,{...all,readiness502s:15});
+  assert.deepEqual(parseOrderProbeOutput(JSON.stringify(mixed)),mixed);
+ }
+ const interrupted=await verifyOrderReadiness(args,{pause:async()=>{},request:async()=>new Response(
+  new ReadableStream({start(c){c.error(Error('fixture body interrupted'));}}),
+  {status:502,headers:{'Content-Type':'application/json'}})});
+ assert.deepEqual(interrupted,{attempts:16,readiness502s:0,stage:'readiness',status:502,kind:'transport'});
+ for(const forged of [{...all,readiness502s:17},{...all,readiness502s:-1},{...all,readiness502s:0},
+  {...all,kind:'transport'},{...all,stage:'commissioning'},{...all,readiness502s:undefined}]){
+  assert.equal(parseOrderProbeOutput(JSON.stringify(forged)),null);
+ }
 });
 test('business check verifies exact source, edge and pause fence',async()=>{
  const key='a'.repeat(64),input={base:fixture,mode:'business',key};
@@ -41,9 +71,9 @@ test('business check verifies exact source, edge and pause fence',async()=>{
   assert.equal(opts.headers['X-Tando-Push-Edge'],key);assert.equal(opts.headers.Origin,p.pages);
   return reply({revision:p.sourceSha,webPush:'ready'});
  };
- assert.deepEqual(await verifyOrderReadiness(input,{request,pause:async()=>{}}),{attempts:1,stage:'complete',kind:'ready',status:200});
+ assert.deepEqual(await verifyOrderReadiness(input,{request,pause:async()=>{}}),{attempts:1,readiness502s:0,stage:'complete',kind:'ready',status:200});
  const r=await verifyOrderReadiness(input,{pause:async()=>{},request:async(u,o)=>u.endsWith('/api/v1/me')?reply({},200):request(u,o)});
- assert.deepEqual(r,{attempts:16,stage:'paused',kind:'http',status:200});
+ assert.deepEqual(r,{attempts:16,readiness502s:0,stage:'paused',kind:'http',status:200});
 });
 test('provider log inspection emits only fixed flags, with exact route and bounded response',async()=>{
  const token='private-token-never-print-12345678';
