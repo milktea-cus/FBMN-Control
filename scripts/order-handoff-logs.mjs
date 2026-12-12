@@ -4,6 +4,8 @@ const markers=Object.freeze({
  bootStarted:/\bFBMN_ORDER_BOOT_STARTED\b/,
  configVerified:/\bFBMN_ORDER_CONFIGURATION_VERIFIED\b/,
  configRefused:/\bFBMN_ORDER_CONFIGURATION_REFUSED\b/,
+ launchPortNormalized:/\bFBMN_ORDER_LAUNCH_PORT_NORMALIZED\b/,
+ launchNeonNormalized:/\bFBMN_ORDER_LAUNCH_NEON_NORMALIZED\b/,
  runtimeRefused:/\bFBMN_ORDER_RUNTIME_REFUSED\b/,
  recoveryReady:/\bFBMN_ORDER_RECOVERY_READY\b/,
  businessReady:/\bFBMN API listening\b/,

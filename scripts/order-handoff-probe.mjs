@@ -25,10 +25,15 @@ export function validateProbeInput(x){
  need(x.mode==='business'?/^[a-f0-9]{64}$/.test(x.key??''):x.key===undefined);
  return x;
 }
+function isReadiness502(result){
+ return result?.stage==='readiness'&&result.kind==='http'&&result.status===502;
+}
 export function parseOrderProbeOutput(raw){
  try{
   const x=JSON.parse(raw);
-  if(x&&Object.keys(x).sort().join(',')==='attempts,kind,stage,status'&&Number.isSafeInteger(x.attempts)&&x.attempts>=0&&x.attempts<=maxAttempts&&
+  if(x&&Object.keys(x).sort().join(',')==='attempts,kind,readiness502s,stage,status'&&Number.isSafeInteger(x.attempts)&&x.attempts>=0&&x.attempts<=maxAttempts&&
+   Number.isSafeInteger(x.readiness502s)&&x.readiness502s>=0&&x.readiness502s<=x.attempts&&
+   (isReadiness502(x)?x.readiness502s>=1:x.readiness502s<x.attempts||x.attempts===0)&&
    kinds.has(x.kind)&&stages.has(x.stage)&&Number.isInteger(x.status)&&x.status>=0&&x.status<=599&&
    (x.kind!=='ready'||x.stage==='complete'&&x.status===200&&x.attempts>=1))return x;
  }catch{}
@@ -40,7 +45,9 @@ async function readJson(base,path,headers,request){
   const r=await request(base+path,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(requestTimeoutMs),headers:{Accept:'application/json',...headers}});
   status=r.status;
   if(r.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json'){
-   await r.body?.cancel().catch(()=>{});return {status,kind:status===200?'content_type':'http'};
+   // The non-JSON status is enough; do not read an unbounded HTML body.
+   // An already failed response stream must still be classified as transport.
+   await r.body?.cancel();return {status,kind:status===200?'content_type':'http'};
   }
   reader=r.body?.getReader();if(!reader)return {status,kind:'json'};
   const chunks=[];let size=0;
@@ -55,7 +62,11 @@ async function once(input,request){
  async function check(stage,path,status,predicate,headers={}){
   const r=await readJson(base,path,headers,request);
   if(r.status===status&&r.kind==='json'&&predicate(r))return null;
-  return {stage,status:r.status,kind:r.status!==status&&r.status!==0?'http':r.kind==='json'?'proof':r.kind};
+  // A response stream can fail after its HTTP headers arrive. Preserve
+  // transport/size errors instead of treating them as a completed HTTP probe.
+  const kind=['transport','body_size'].includes(r.kind)?r.kind:
+   r.status!==status&&r.status!==0?'http':r.kind==='json'?'proof':r.kind;
+  return {stage,status:r.status,kind};
  }
  let fail=await check('readiness','/readyz',200,r=>r.value?.status==='ready');
  if(fail)return fail;
@@ -78,9 +89,11 @@ async function once(input,request){
 }
 export async function verifyOrderReadiness(input,{request=fetch,pause=sleep}={}){
  validateProbeInput(input);
- let result;
+ let result,readiness502s=0;
  for(let attempts=1;attempts<=maxAttempts;attempts++){
-  result={attempts,...await once(input,request)};
+  const outcome=await once(input,request);
+  if(isReadiness502(outcome))readiness502s++;
+  result={attempts,readiness502s,...outcome};
   if(result.kind==='ready')return result;
   if(attempts<maxAttempts)await pause(retryDelayMs);
  }
@@ -89,7 +102,7 @@ export async function verifyOrderReadiness(input,{request=fetch,pause=sleep}={})
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
  let result;
  try{result=await verifyOrderReadiness(JSON.parse(readFileSync(0,'utf8')));}
- catch{result={attempts:0,kind:'input',stage:'input',status:0};}
+ catch{result={attempts:0,readiness502s:0,kind:'input',stage:'input',status:0};}
  console.log(JSON.stringify(result));
  if(result.kind!=='ready')process.exitCode=1;
 }

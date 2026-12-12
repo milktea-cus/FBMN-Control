@@ -12,7 +12,7 @@ import {verifyProject,verifyBranch,verifyMainCi} from './prisma-service-prepare.
 import {verifyLiveApiService} from './production-api-service.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 import {validatePlan} from './first-schema-core.mjs';
-import {makeHandoffProof,launcher} from './order-handoff-boot.mjs';
+import {makeHandoffProof,launcher,orderHttpPort} from './order-handoff-boot.mjs';
 import {parseOrderProbeOutput,orderProbeTimeoutMs} from './order-handoff-probe.mjs';
 import {readOrderLogs} from './order-handoff-logs.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
@@ -64,7 +64,7 @@ export async function transitionOrderSource(mode,record,{inspect,probeFailed,sto
   const result=await probeFailed(detail);
   // An old-source proof mismatch, transport failure, or healthy response is
   // not evidence that this version may be retired. Require the observed 502.
-  need(result?.stage==='readiness'&&result.kind==='http'&&result.status===502&&result.attempts===16,'order_prior_readiness_changed');
+  need(failedRecoveryProbe(result),'order_prior_readiness_changed');
  }
  detail=await inspectExact();
  if(detail.status!=='stopped')await stop(previousOrderRecovery);
@@ -84,12 +84,16 @@ export function validateHistory(history,live,r){
 // A previously supplied pairing variable must not block read-only recovery.
  // Neither commissioning nor the immutable recovery entrypoint consumes it.
  // Presence alone is never a claim that its ten-minute lifetime is valid.
-// Only the exact recovery version observed returning 502 in both production
-// preparation attempts may be retired once. Never retire a live/business or
-// unknown candidate; a later failed candidate requires independent review.
-export const failedRecoveryId='cpv_hxsr3kuxx25hiwd20lpg28n6';
+// Only the retained non-live recovery observed returning HTTP502 in run
+// 48954480201 may be replaced by the reviewed launch-contract correction.
+// A later candidate is not authorized by this incident-specific rule.
+export const failedRecoveryId='cpv_osekevm9qjk5c27i36xyuqiu';
 export function mayReplaceFailedRecovery(mode,record,live){
- return mode==='prepare'&&record.recovery===failedRecoveryId&&record.business===null&&live===p.oldId;
+ return mode==='prepare'&&p.sourceSha==='70d8402e09cd99091087e6cb14c18b15d4be6f9f'&&
+  record.sourceSha===p.sourceSha&&record.recovery===failedRecoveryId&&record.business===null&&live===p.oldId;
+}
+export function failedRecoveryProbe(result){
+ return result?.stage==='readiness'&&result.kind==='http'&&result.status===502&&result.attempts===16&&result.readiness502s===16;
 }
 export function verifyHandoffPhase(mode,record,live,existing){
  need(record.sourceSha===p.sourceSha||(mode==='prepare'&&isPreviousOrderReceipt(record)&&live===p.oldId),'order_source_transition');
@@ -124,7 +128,7 @@ function probe(base,id,r,key,env){
  });
  const result=parseOrderProbeOutput(checked.stdout);
  console.log('FBMN Order readiness '+JSON.stringify({version:id,location:base===p.origin?'live':'candidate',
-  ...(result??{attempts:0,status:0,kind:'child',stage:'input'})}));
+  ...(result??{attempts:0,readiness502s:0,status:0,kind:'child',stage:'input'})}));
  if(checked.status!==0||result?.kind!=='ready')throw Object.assign(Error('order_readiness'),{readiness:checked.status===1?result:null});
 }
 function candidateOrigin(value){
@@ -210,7 +214,7 @@ async function main(env){
    ![...existing].some(k=>/^(TANDO_|FBMN_CUSTOMER_FCM_|FBMN_RELAY_|FIREBASE_|GOOGLE_APPLICATION_CREDENTIALS$)/.test(k)),'order_variables');
   verifyHandoffPhase(mode,record,live,existing);
   const retained=await listSecrets(),keys={};
-  if(isPreviousOrderReceipt(record))need(credentials.every(([k,runtime])=>retained.has(k)&&existing.has(runtime)),'order_retained_credentials');
+  if(isPreviousOrderReceipt(record)||mayReplaceFailedRecovery(mode,record,live))need(credentials.every(([k,runtime])=>retained.has(k)&&existing.has(runtime)),'order_retained_credentials');
   // Existing keys are never overwritten. A partially completed prepare can
   // resume only with the same protected wrapping/VAPID/edge identity.
   for(const [k,runtime,valid,generate] of credentials){
@@ -221,7 +225,7 @@ async function main(env){
    }
   }
   const wanted=desiredVariables(keys,relay);
-  if(isPreviousOrderReceipt(record))need(Object.keys(wanted).every(k=>existing.has(k)),'order_retained_configuration');
+  if(isPreviousOrderReceipt(record)||mayReplaceFailedRecovery(mode,record,live))need(Object.keys(wanted).every(k=>existing.has(k)),'order_retained_configuration');
   probe(p.origin,live,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);
   await recheck();
   if(mode==='prepare'){
@@ -254,7 +258,7 @@ async function main(env){
      smoke.stderr.split(/\r?\n/).includes('FBMN_ORDER_CONFIGURATION_REFUSED')&&
      !smoke.stdout.includes('FBMN_ORDER_CONFIGURATION_VERIFIED'),'order_entrypoint_smoke');
     const result=await sdk.deploy({appId:p.serviceId,strategy:new PreBuilt({appPath,entrypoint:'index.js'}),
-      portMapping:{http:8080},skipPromote:true,timeoutSeconds:180,signal:AbortSignal.timeout(240000)});
+      portMapping:{http:orderHttpPort},skipPromote:true,timeoutSeconds:180,signal:AbortSignal.timeout(240000)});
     need(result.isOk(),'order_deploy_unknown');
     const d=result.value;id=d.deploymentId;
     need(version(id)&&d.appId===p.serviceId&&d.projectId.replace(/^proj_/,'')===p.projectId.replace(/^proj_/,'')&&
@@ -308,11 +312,13 @@ async function main(env){
     let replace=failed.value.status==='stopped';
     if(!replace){
      try{probe(candidateOrigin(failed.value.previewDomain),failedRecoveryId,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);}
-     catch(e){if(e.message!=='order_readiness')throw e;replace=true;}
+     catch(e){if(e.message!=='order_readiness'||!failedRecoveryProbe(e.readiness))throw e;replace=true;}
     }
     if(replace){
      await recheck();need(await current()===p.oldId&&mayReplaceFailedRecovery(mode,record,p.oldId),'order_predecessor');
      probe(p.origin,p.oldId,record,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env);
+     const before=await readRecord();
+     need(before.exists===exists&&isDeepStrictEqual(before.record,record),'order_receipt_changed');
      await stopOwnedVersion(sdk,failedRecoveryId,p.serviceId,{expectedLive:p.oldId});
      need(await current()===p.oldId,'order_predecessor');
      await saveRecord({...record,recovery:null});

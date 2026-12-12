@@ -35,7 +35,9 @@ try{
  writeFileSync(join(dir,'index.js'),launcher);
  const db=createClient({url:local});
  try{await initializeFresh(db,plan);}finally{db.close();}
- const env={PATH:process.env.PATH,HOME:dir,NODE_ENV:'production',
+ // Exercise the actual former configuration rejection with conflicting
+ // redundant inputs. These are disposable local fixtures, not provider values.
+ const env={PATH:process.env.PATH,HOME:dir,NODE_ENV:'production',PORT:'3000',NEON_AUTH_BASE_URL:pins.neon+'/',
   DATABASE_URL:pins.database,TURSO_AUTH_TOKEN:'local-fixture-not-a-provider-token',
   FBMN_PRODUCTION_ENABLED:'true',FBMN_EXPECTED_TURSO_URL:pins.database,
   FBMN_EXPECTED_NEON_AUTH_URL:pins.neon,FBMN_EXPECTED_AUTH_ORIGIN:pins.pages,
@@ -82,6 +84,8 @@ globalThis.fetch=async()=>{throw Error('NONLOCAL_FETCH_FORBIDDEN');};
  assert.ok(ready,'Real Order entrypoint did not bind HTTP. stdout='+stdout+' stderr='+stderr+' exit='+child.exitCode);
  assert.match(stdout,/FBMN_ORDER_BOOT_STARTED/);
  assert.match(stdout,/FBMN_ORDER_CONFIGURATION_VERIFIED/);
+ assert.match(stdout,/FBMN_ORDER_LAUNCH_PORT_NORMALIZED/);
+ assert.match(stdout,/FBMN_ORDER_LAUNCH_NEON_NORMALIZED/);
  assert.match(stdout,/FIXTURE_SCHEMA_CLIENT/);
  assert.match(stdout,/FIXTURE_PRISMA_CLIENT/);
  assert.match(stdout,/FBMN_ORDER_RECOVERY_READY/);

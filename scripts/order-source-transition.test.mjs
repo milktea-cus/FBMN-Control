@@ -8,7 +8,7 @@ function fixture(status='running'){
  const calls=[],state={live:p.oldId,receipt:{...old},deployment:{id:previousOrderRecovery,serviceId:p.serviceId,status}};
  const deps={
   inspect:async()=>{calls.push('inspect');return structuredClone(state);},
-  probeFailed:async()=>{calls.push('probe');return {attempts:16,stage:'readiness',kind:'http',status:502};},
+  probeFailed:async()=>{calls.push('probe');return {attempts:16,readiness502s:16,stage:'readiness',kind:'http',status:502};},
   stop:async id=>{assert.equal(id,previousOrderRecovery);calls.push('stop');state.deployment.status='stopped';},
   save:async next=>{calls.push('save');assert.equal(state.deployment.status,'stopped');state.receipt=structuredClone(next);}
  };
@@ -39,7 +39,8 @@ test('healthy, proof-mismatched, transport and non-502 probes cannot authorize r
  for(const result of [null,{attempts:1,stage:'complete',kind:'ready',status:200},
   {attempts:16,stage:'commissioning',kind:'proof',status:200},
   {attempts:16,stage:'readiness',kind:'transport',status:0},
-  {attempts:16,stage:'readiness',kind:'http',status:503}]){
+  {attempts:16,stage:'readiness',kind:'http',status:503},
+  {attempts:16,readiness502s:15,stage:'readiness',kind:'http',status:502}]){
   const f=fixture();f.deps.probeFailed=async()=>result;
   await assert.rejects(()=>transitionOrderSource('prepare',old,f.deps),/order_prior_readiness_changed/);
   assert.ok(!f.calls.includes('stop'));assert.ok(!f.calls.includes('save'));

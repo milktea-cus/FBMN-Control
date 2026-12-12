@@ -2,8 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {generateKeyPairSync} from 'node:crypto';
-import {readReceipt,validateHistory,desiredVariables,verifyHandoffPhase,mayReplaceFailedRecovery,failedRecoveryId} from './order-handoff.mjs';
-import {makeHandoffProof,verifyHandoffProof} from './order-handoff-boot.mjs';
+import {readReceipt,validateHistory,desiredVariables,verifyHandoffPhase,mayReplaceFailedRecovery,failedRecoveryId,failedRecoveryProbe} from './order-handoff.mjs';
+import {makeHandoffProof,verifyHandoffProof,resolveOrderLaunchInputs,orderHttpPort} from './order-handoff-boot.mjs';
 const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
 test('only exact independently retained Order versions may be promoted or retired',()=>{
  const r=readReceipt(null);
@@ -38,6 +38,22 @@ test('runtime variables use only Order pins and independently durable credential
  assert.throws(()=>verifyHandoffProof(proof,{...plan,sourceSha:'a'.repeat(40)},v));
  for(const k of Object.keys(v))assert.throws(()=>verifyHandoffProof(proof,plan,{...v,[k]:'changed'}));
  assert.ok(!JSON.stringify(proof).includes(key));
+ const profile={schemaVersion:1,instanceId:plan.instance,controlOrigin:p.control,
+  inventory:{neonAuthUrl:p.neon,tursoUrl:p.database,pagesOrigin:p.pages,imageOrigin:p.image}};
+ const original={...v,PORT:'3000',NEON_AUTH_BASE_URL:'https://old.invalid/auth',
+  DATABASE_URL:p.database,TURSO_AUTH_TOKEN:'fixture-not-a-real-token',FBMN_BUILD_SHA:plan.sourceSha};
+ for(const mode of ['recovery','business']){
+  const proof=makeHandoffProof(mode,plan.sourceSha,v);
+  const resolved=resolveOrderLaunchInputs(proof,plan,profile,original);
+  assert.deepEqual(resolved,{mode,port:String(orderHttpPort),neon:p.neon,portNormalized:true,neonNormalized:true});
+  assert.equal(original.PORT,'3000');assert.equal(original.NEON_AUTH_BASE_URL,'https://old.invalid/auth');
+  const exact=resolveOrderLaunchInputs(proof,plan,profile,{...v,PORT:'8080',NEON_AUTH_BASE_URL:p.neon});
+  assert.equal(exact.portNormalized,false);assert.equal(exact.neonNormalized,false);
+  for(const k of ['neonAuthUrl','tursoUrl','pagesOrigin','imageOrigin'])
+   assert.throws(()=>resolveOrderLaunchInputs(proof,plan,{...profile,inventory:{...profile.inventory,[k]:'https://wrong.invalid'}},original));
+  assert.throws(()=>resolveOrderLaunchInputs(proof,plan,profile,{...original,FBMN_EXPECTED_NEON_AUTH_URL:'https://wrong.invalid/auth'}));
+  assert.throws(()=>resolveOrderLaunchInputs(proof,plan,{...profile,controlOrigin:'https://wrong.invalid'},original));
+ }
 });
 
 test('early enrollment variable does not block read-only preparation or authorize activation',()=>{
@@ -58,5 +74,11 @@ test('only the independently observed broken non-live recovery can be replaced',
  assert.equal(mayReplaceFailedRecovery('prepare',r,failedRecoveryId),false);
  assert.equal(mayReplaceFailedRecovery('activate',r,p.oldId),false);
  assert.equal(mayReplaceFailedRecovery('prepare',{...r,recovery:'cpv_other'},p.oldId),false);
+ assert.equal(mayReplaceFailedRecovery('prepare',{...r,sourceSha:'a'.repeat(40)},p.oldId),false);
+ assert.equal(mayReplaceFailedRecovery('prepare',{...r,recovery:'cpv_hxsr3kuxx25hiwd20lpg28n6'},p.oldId),false);
+ const failed={stage:'readiness',kind:'http',status:502,attempts:16,readiness502s:16};
+ assert.equal(failedRecoveryProbe(failed),true);
+ for(const x of [null,{...failed,status:503},{...failed,attempts:1},{...failed,kind:'transport'},{...failed,stage:'commissioning'},{...failed,readiness502s:15},{...failed,readiness502s:undefined}])
+  assert.equal(failedRecoveryProbe(x),false);
  assert.equal(mayReplaceFailedRecovery('prepare',{...r,business:'cpv_business'},p.oldId),false);
 });
