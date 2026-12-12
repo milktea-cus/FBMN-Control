@@ -1,0 +1,37 @@
+// Read only the exact provider-owned deployment's logs, bounded and classified.
+// Never emit provider lines, arbitrary JSON, credentials or stack traces.
+const markers=Object.freeze({
+ configRefused:/\bFBMN_ORDER_CONFIGURATION_REFUSED\b/,
+ runtimeRefused:/\bFBMN_ORDER_RUNTIME_REFUSED\b/,
+ recoveryReady:/\bFBMN_ORDER_RECOVERY_READY\b/,
+ businessReady:/\bFBMN API listening\b/,
+ moduleFailure:/\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find module|Cannot find package)\b/i,
+ bindFailure:/\b(?:EADDRINUSE|EACCES|wrong port|bind(?:ing)? to localhost)\b/i,
+ databaseFailure:/\b(?:SQLITE_AUTH|SQLITE_CANTOPEN|SQLITE_BUSY|LIBSQL_AUTH|HRANA_PROTO_ERROR)\b/i,
+ timeout:/\b(?:ETIMEDOUT|TimeoutError|timed out)\b/i
+});
+export function classifyOrderLogs(raw){
+ return Object.fromEntries(Object.entries(markers).map(([k,v])=>[k,v.test(raw)]));
+}
+export async function readOrderLogs(id,token,request=fetch){
+ if(!/^cpv_[a-z0-9]+$/.test(id??'')||typeof token!=='string'||token.length<20)throw Error('order_log_input');
+ let reader,status=0;
+ try{
+  const r=await request('https://api.prisma.io/v1/deployments/'+id+'/logs',{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000),
+   headers:{Authorization:'Bearer '+token,Accept:'application/x-ndjson, application/json'}});
+  status=r.status;
+  if(!r.ok){await r.body?.cancel().catch(()=>{});return {status,kind:'http'};}
+  reader=r.body?.getReader();if(!reader)return {status,kind:'empty'};
+  const decoder=new TextDecoder(),chunks=[];let size=0,truncated=false;
+  for(;;){
+   const next=await reader.read();if(next.done)break;
+   const remaining=262144-size;
+   if(next.value.byteLength>remaining){chunks.push(decoder.decode(next.value.subarray(0,remaining),{stream:true}));truncated=true;break;}
+   chunks.push(decoder.decode(next.value,{stream:true}));size+=next.value.byteLength;
+   if(size===262144){truncated=true;break;}
+  }
+  const raw=chunks.join('')+decoder.decode();
+  return {status,kind:'classified',truncated,markers:classifyOrderLogs(raw)};
+ }catch{return {status,kind:'unavailable'};}
+ finally{if(reader){await reader.cancel().catch(()=>{});reader.releaseLock();}}
+}
