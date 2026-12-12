@@ -37,8 +37,26 @@ void main(){
     expect(()=>parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,'tursoUrl':'libsql://npp-a.turso.io?authToken=x'}})),throwsFormatException);
     expect(()=>parseRegistrationFields('x'*32769),throwsFormatException);
     expect(parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,'displayName':'a'*80}}))['displayName'],'a'*80);
+    expect(parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,'repoOwnerType':'Organization','repoOwnerId':101}}))['repoOwnerType'],'Organization');
+    for(final k in ['prismaWorkspaceId','prismaProjectId','prismaServiceId','pagesProject','imageWorker','imageBucket',
+      'releaseWorker','releaseBucket','neonProjectId','firebaseAdminProjectId','databaseProjectId','databaseId']){
+      for(final bad in ['with spaces','-bad','a'*129]){
+        expect(()=>parseRegistrationFields(jsonEncode({...data,'inventory':{...inv,k:bad}})),throwsFormatException);
+      }
+    }
     for(final patch in <Json>[
       {'displayName':'a'*81},
+      {'repoFullName':'invalid repository'},
+      {'repoFullName':'a/b/c'},
+      {'adminApplicationId':'invalid-package'},
+      {'adminApplicationId':'vn.fbmn.order'},
+      {'adminApplicationId':'vn.fbmn.control'},
+      {'firebaseAdminAppId':'1:123:ios:abcdef'},
+      {'firebaseAdminAppId':'1:abc:android:abcdef'},
+      {'repoOwnerId':101},
+      {'repoOwnerType':'Organization'},
+      {'databaseId':'tando-old'},
+      {'apiOrigin':'https://ik5uf7pptx22qo81b0vzfr2e.example.com'},
       {'pagesOrigin':inv['apiOrigin']},
       {'imageOrigin':inv['releaseOrigin']},
       {'apiOrigin':Uri.parse(inv['neonAuthUrl'] as String).origin},

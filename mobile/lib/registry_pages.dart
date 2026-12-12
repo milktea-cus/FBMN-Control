@@ -44,6 +44,13 @@ Map<String,String> parseRegistrationFields(String raw){
   final id=bounded(b['instanceId'],63),ref=bounded(b['verificationRef'],100);
   if(!RegExp(r'^[a-z][a-z0-9-]{1,62}$').hasMatch(id)||!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(ref))invalid();
   final fields=<String,String>{'instanceId':id,'verificationRef':ref};
+  // Mirror the required inventoryFor fields. Registry remains authoritative
+  // for validation, provider attestation and resource uniqueness.
+  const resourceIds={'prismaWorkspaceId','prismaProjectId','prismaServiceId',
+    'pagesProject','imageWorker','imageBucket','releaseWorker','releaseBucket',
+    'neonProjectId','firebaseAdminProjectId','databaseProjectId','databaseId'};
+  final resourceId=RegExp(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$');
+  final legacy=RegExp(r'tando|tan-do|ik5uf7pptx22qo81b0vzfr2e',caseSensitive:false);
   for(final k in requiredInventory){
     final v=inv[k];
     if(numericInventory.contains(k)){
@@ -51,6 +58,12 @@ Map<String,String> parseRegistrationFields(String raw){
       fields[k]=v.toString();
     }else{
       final s=bounded(v,k=='displayName'?80:256);
+      if(legacy.hasMatch(s))invalid();
+      if(resourceIds.contains(k)&&!resourceId.hasMatch(s))invalid();
+      if(k=='repoFullName'&&!RegExp(r'^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$').hasMatch(s))invalid();
+      if(k=='adminApplicationId'&&(!RegExp(r'^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$').hasMatch(s)||
+        ['vn.fbmn.order','vn.fbmn.control'].contains(s))){invalid();}
+      if(k=='firebaseAdminAppId'&&!RegExp(r'^1:\d+:android:[a-f0-9]+$').hasMatch(s))invalid();
       if(['apiOrigin','pagesOrigin','imageOrigin','releaseOrigin'].contains(k)&&safeHttps(s,originOnly:true)==null)invalid();
       if(k=='neonAuthUrl'&&(!RegExp(r'^https://[a-z0-9-]+\.neonauth\.[a-z0-9.-]+\.neon\.(tech|build)/[A-Za-z0-9_-]+/auth/?$').hasMatch(s)||safeHttps(s)==null))invalid();
       if(k=='tursoUrl'&&!RegExp(r'^libsql://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.turso\.io$').hasMatch(s))invalid();
@@ -60,6 +73,7 @@ Map<String,String> parseRegistrationFields(String raw){
       fields[k]=s;
     }
   }
+  if((fields['repoOwnerType']=='User')!=(fields['repoOwnerId']==fields['releaseActorId']))invalid();
   final origins={
     for(final k in ['apiOrigin','pagesOrigin','imageOrigin','releaseOrigin']) fields[k]!,
     Uri.parse(fields['neonAuthUrl']!).origin,
