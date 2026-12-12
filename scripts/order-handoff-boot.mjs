@@ -2,8 +2,6 @@
 // independently retained values before either Order entrypoint can touch DB.
 import {createHash,timingSafeEqual,randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {pathToFileURL} from 'node:url';
-import {resolve} from 'node:path';
 const keys=Object.freeze(['FBMN_PRODUCTION_ENABLED','FBMN_EXPECTED_TURSO_URL',
  'FBMN_EXPECTED_NEON_AUTH_URL','FBMN_EXPECTED_AUTH_ORIGIN','FBMN_EXPECTED_IMAGE_ORIGIN',
  'FBMN_CONTROL_ORIGIN','FBMN_CUSTOMER_RELAY_ORIGIN','FBMN_CUSTOMER_RELAY_TOKEN',
@@ -31,11 +29,14 @@ export function verifyHandoffProof(proof,plan,env){
  if(!timingSafeEqual(Buffer.from(actual,'hex'),Buffer.from(proof.digest,'hex')))throw fail();
  return proof.mode;
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
- try{
-  const proof=JSON.parse(readFileSync(new URL('./order-handoff-proof.json',import.meta.url),'utf8'));
-  const plan=JSON.parse(readFileSync(new URL('./plan.json',import.meta.url),'utf8'));
-  const mode=verifyHandoffProof(proof,plan,process.env);
-  await import(new URL('./order-'+mode+'.mjs',import.meta.url).href);
- }catch{console.error('FBMN_ORDER_CONFIGURATION_REFUSED');process.exitCode=1;}
+// Explicit invocation from the provider entrypoint, not argv/path equality.
+export async function runOrderHandoff(){
+ console.info('FBMN_ORDER_BOOT_STARTED');
+ const proof=JSON.parse(readFileSync(new URL('./order-handoff-proof.json',import.meta.url),'utf8'));
+ const plan=JSON.parse(readFileSync(new URL('./plan.json',import.meta.url),'utf8'));
+ const mode=verifyHandoffProof(proof,plan,process.env);
+ console.info('FBMN_ORDER_CONFIGURATION_VERIFIED');
+ if(mode==='recovery')await import('./order-recovery.mjs');
+ else await import('./order-business.mjs');
 }
+export const launcher=`import("./order-handoff-boot.mjs").then(m=>m.runOrderHandoff()).catch(()=>{console.error("FBMN_ORDER_CONFIGURATION_REFUSED");process.exit(1);});\n`;

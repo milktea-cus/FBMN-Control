@@ -52,7 +52,7 @@ test('provider log inspection emits only fixed flags, with exact route and bound
   assert.equal(o.headers.Authorization,'Bearer '+token);
   return new Response('{"type":"log","message":"FBMN_ORDER_CONFIGURATION_REFUSED '+token+'"}\n{"type":"terminal","kind":"end"}\n');
  });
- assert.equal(x.kind,'classified');assert.equal(x.markers.configRefused,true);assert.equal(x.markers.runtimeRefused,false);
+ assert.equal(x.kind,'classified');assert.equal(x.records,1);assert.equal(x.markers.configRefused,true);assert.equal(x.markers.runtimeRefused,false);
  assert.ok(!JSON.stringify(x).includes(token));
  assert.equal(classifyOrderLogs('FBMN_ORDER_RECOVERY_READY').recoveryReady,true);
  assert.deepEqual(await readOrderLogs('cpv_fixture',token,async()=>new Response(token,{status:403})),{status:403,kind:'http'});
