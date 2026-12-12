@@ -25,10 +25,14 @@ const failureCodes=['EADDRINUSE','EACCES','EPERM','EINVAL','ENOMEM','ENOENT','EN
  'P1000','P1001','P1002','P1003','P1008','P1010','P1012','P1017','P2021','P2022'];
 export function orderFailureVocabulary(raw){
  const text=String(raw??'').slice(0,262148).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
-  .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s]+/gi,' ')
-  .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\b/g,' ')
-  .replace(/(?:^|[\s(])[\/\\][^\s)]+/g,' ')
-  .replace(/\b[a-z0-9-]+\.[a-z0-9.-]+\b/gi,' ');
+  .replace(/\S+/g,token=>{
+   // Consume each whitespace-delimited token once. Never restart a greedy
+   // URL/email/domain expression at every word boundary in a long token.
+   // Drop the whole token conservatively (including any adjacent labels).
+   // A trailing sentence period stays; a dot followed by a label is masked.
+   if(token.length>256||/[@/\\]/.test(token)||/\.[a-z0-9-]/i.test(token))return ' ';
+   return token;
+  });
  const codes=failureCodes.filter(code=>new RegExp('\\b'+code+'\\b').test(text));
  const terms=[];
  for(const line of text.split(/\r?\n/)){

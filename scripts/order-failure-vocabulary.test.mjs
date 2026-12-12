@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {orderFailureVocabulary,classifyOrderLogPage,readOrderLogs} from './order-handoff-logs.mjs';
 test('generic failures retain fixed words/codes only, never log values or messages',()=>{
  const privateText='PRIVATE_SENTINEL_123 user@example.invalid libsql://private.invalid /secret/private-file.js';
@@ -26,4 +27,31 @@ test('safe context cannot turn an unsuccessful deployment into ready or an artif
  const checked=await readOrderLogs('cpv_fixture','isolated-token-not-real-123',async()=>new Response(raw));
  assert.equal(checked.kind,'classified');assert.equal(checked.diagnosticCaptured,undefined);
  assert.equal(JSON.stringify(checked).includes('PRIVATE_SENTINEL'),false);
+});
+test('URL, email, domain and path tokens cannot contribute vocabulary-looking values',()=>{
+ for(const value of ['https://server.invalid/failed?code=EADDRINUSE','error+code@database.invalid',
+  '/private/error/ECONNRESET','C:\\private\\error\\SQLITE_AUTH','server.database.invalid',
+  'P1001.example.invalid','../error/failed','node_modules/prisma/error','error..database']){
+  assert.deepEqual(orderFailureVocabulary('error '+value+' invalid'),{codes:[],terms:[['error','invalid']]});
+ }
+});
+test('word-boundary-heavy tokens near the input cap finish inside an external deadline',()=>{
+ // A subprocess deadline can interrupt synchronous regexp backtracking;
+ // a timer in the same event loop cannot. Fixtures contain no credentials.
+ const moduleUrl=new URL('./order-handoff-logs.mjs',import.meta.url).href;
+ const source=`import assert from 'node:assert/strict';
+import {orderFailureVocabulary} from ${JSON.stringify(moduleUrl)};
+for(const pair of ['a-','a.','a+','1-','1.','1+']){
+ for(const count of [1024,131000]){
+  const input='error '+pair.repeat(count)+' failed to start EADDRINUSE';
+  assert.deepEqual(orderFailureVocabulary(input),{codes:['EADDRINUSE'],terms:[['error','failed','to','start']]});
+ }
+}
+console.log('bounded-vocabulary-pass');`;
+ const result=spawnSync(process.execPath,['--input-type=module','--eval',source],{
+  env:{},encoding:'utf8',timeout:5000,maxBuffer:16384});
+ assert.equal(result.error,undefined);
+ assert.equal(result.signal,null);
+ assert.equal(result.status,0,result.stderr);
+ assert.equal(result.stdout.trim(),'bounded-vocabulary-pass');
 });
