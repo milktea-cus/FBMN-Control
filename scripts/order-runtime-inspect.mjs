@@ -13,7 +13,7 @@ const optional=['TURSO_DATABASE_URL','FBMN_BUILD_SHA','PORT','NEON_AUTH_BASE_URL
  'FBMN_INSTANCE_ID','FBMN_ADMIN_FIREBASE_PROJECT_ID','FBMN_CONTROL_INVENTORY_JSON',
  'FBMN_EXPECTED_NEON_AUTH_URL','FBMN_EXPECTED_AUTH_ORIGIN','FBMN_EXPECTED_IMAGE_ORIGIN'];
 const phases=new Set(['imports','configuration','schema','orm','complete']);
-const codes=new Set(['ok','timeout','failed','P1000','P1001','P1002','P1003','P1010','P2021','P2022','SQLITE_AUTH','SQLITE_BUSY','SQLITE_CANTOPEN','HRANA_PROTO_ERROR','SERVER_ERROR','FETCH_FAILED']);
+const codes=new Set(['started','ok','timeout','failed','P1000','P1001','P1002','P1003','P1010','P2021','P2022','SQLITE_AUTH','SQLITE_BUSY','SQLITE_CANTOPEN','HRANA_PROTO_ERROR','SERVER_ERROR','FETCH_FAILED']);
 const need=(ok)=>{if(!ok)throw Error('order_inspection_refused');};
 export function inspectionEnvironment(snapshot){
  need(snapshot&&typeof snapshot==='object'&&!Array.isArray(snapshot));
@@ -31,12 +31,19 @@ export function inspectionFrames(raw){
   if(!x||Object.keys(x).sort().join(',')!=='code,phase'||!phases.has(x.phase)||!codes.has(x.code))continue;
   result.push({phase:x.phase,code:x.code});
  }
- return result.slice(-8);
+ return result.slice(-10);
+}
+export function inspectionComplete(status,frames){
+ return status===0&&frames.at(-1)?.phase==='complete'&&frames.at(-1)?.code==='ok'&&
+  ['imports','configuration','schema','orm'].every(phase=>frames.some(x=>x.phase===phase&&x.code==='ok'));
 }
 async function child(){
  let phase='imports',client,db;
  const report=code=>console.log(JSON.stringify({phase,code}));
- const run=async(next,fn)=>{phase=next;report('ok');let timer;try{return await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('inspection_timeout')),10000);})]);}finally{clearTimeout(timer);}};
+ const run=async(next,fn)=>{phase=next;report('started');let timer;try{
+  const result=await Promise.race([fn(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('inspection_timeout')),10000);})]);
+  report('ok');return result;
+ }finally{clearTimeout(timer);}};
  try{
   const input=JSON.parse(readFileSync(0,'utf8')),app=resolve(process.argv[3]);
   const env=inspectionEnvironment(input),require=createRequire(join(app,'package.json'));
@@ -73,8 +80,9 @@ async function main(env){
  for(const runtime of ['node','bun']){
   const output=spawnSync(runtime,[new URL(import.meta.url).pathname,'child',join(env.RUNNER_TEMP,'fbmn-production-api')],{
    env:{PATH:env.PATH,HOME:env.RUNNER_TEMP},input:JSON.stringify(snapshot),encoding:'utf8',timeout:45000,maxBuffer:65536});
+  const frames=inspectionFrames(output.stdout);
   console.log('FBMN Order read-only runtime inspection '+JSON.stringify({runtime,version:expected.recovery,
-   completed:output.status===0,phases:inspectionFrames(output.stdout)}));
+   completed:inspectionComplete(output.status,frames),phases:frames}));
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
