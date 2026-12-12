@@ -6,15 +6,15 @@ import {join} from 'node:path';
 export const incidentVersion='cpv_z4rswcn4gdflevlun9co2mzt';
 const expires=Date.parse('2026-12-13T07:00:00Z');
 const recipient=`-----BEGIN PUBLIC KEY-----
-MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAufWCcnYXkUFN7Y+wFV/+
-INX1A2Eh8sPuRxH98si5jFvYIkZpsXR7QAq7oF1/3+9x+mvS6UJCson/sVZmuUf+
-fTKEVyRynhMkKLwe0p9ll2Umj96YyctbEgrPZQVHBeC2EXRpqi6O2IUJpBLOQvJg
-kdN3jhmfeL6NB2M/efpoJD5DXbYoIEDZ2OW0KkHUj15Jsx2B3Wr1IxcfY2SrUto8
-3rAJJj3QokqaYSZKmkisTFUk9UY0GWfDKh6gfM5ueKxbtoPy3Op8H+CKMS1HAzso
-ZgypjEBLH8fUp6fWjK8PmwK6H0d8b5EEdg+GgngpcFYbWvFO9Kgi022aXnH3Stl+
-LKrjaWmG6sW4OzCzAfNRnvecy3KZcGgwu01wdl6hanUKB8CSp/Fl2ZofhlEpzvO9
-nIj1JZn8gKMJxv+hbc93tVb67YamXI/3hdicj34/avuPt91WuZ+gHvOyycVt1DCX
-6cAH9cwZ0lEQdZK9Wr+HRnXZOuuo8eJvEFU9CHKacNa7AgMBAAE=
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAy7Z5P+YwPePsun2ZhXPi
+4h2sQcBVt0Y6y+PslMwYTncuiEX5iUNffB+Ub2mooZKsk5Q5PeXg9PQq8p14MLCk
+Tiu50E0wiWH6fMCGAVjo3tQzI2U0jUxDNe9lx5yRyMw0Ul5GY/oWrqrlhz7em50D
+JozxnPyYYgExi4MUADktTQoOZDSKJo1RUmSb+ZppFmYk7RTQICnMHpv8KsuNOTH7
+C+nHu5mL7US9DMnHrZTN3zmpjwLLx1E3S7XxzwMdiZyK944QTevNeR8gnOPaKapP
+YY1HMci5BC2yt8nsUfe+QpE47dzubaa8bxZzAL5iKjyGieiMGxK9B8KUse8s8BZa
+CL6kFblt2TjsFis8n51RqFROlBY22v0S7oclxLKUnnj0sF88nz3dFUySqNOcgV6o
+4v1Lh9mx+9JCSpTwDz6ARw4uFaqSx2KR5g6jrBySwSMX46ylCLQgCUgugalvp1u3
+KS1AqXTxcfnS4zkCcRmYJuiZnnyU/OgpZzT9fWR+qpsVAgMBAAE=
 -----END PUBLIC KEY-----`;
 const need=ok=>{if(!ok)throw Error('order_diagnostic_refused');};
 export function sealOrderLog(raw,metadata,key=recipient){
