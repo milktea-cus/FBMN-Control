@@ -1,0 +1,64 @@
+name: FBMN first Order NPP handoff
+on:
+  issue_comment:
+    types: [created]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  issues: read
+  checks: read
+jobs:
+  handoff:
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository_id == '1489891113' && github.repository_owner_id == '301684921' && github.actor_id == '301684921' && github.event.issue.number == 1 && github.event.issue.state == 'closed' && github.event.issue.pull_request.url == 'https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1' && (github.event.comment.body == format('/prepare fbmn order {0}', github.sha) || github.event.comment.body == format('/activate fbmn order {0}', github.sha))
+    concurrency:
+      group: fbmn-first-schema
+      cancel-in-progress: false
+    environment: fbmn-instance-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: milktea-cus/FBMN-Order
+          ref: e48f34c9836a901dba5198618b5044acd2387355
+          path: order
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.3.13'
+      - name: Verify protected Control owner and main policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FBMN_POLICY_READ_TOKEN: ${{ secrets.FBMN_POLICY_READ_TOKEN }}
+        run: python3 scripts/first-schema-policy.py
+      - name: Verify independent Order policy and exact reviewed Order main
+        env:
+          GH_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
+          FBMN_POLICY_READ_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
+        run: python3 scripts/order-handoff-policy.py
+      - name: Retrieve exact tested Order archive
+        env:
+          GH_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
+        run: |
+          node --input-type=module -e 'import{readFileSync}from"node:fs";import{fetchVerifiedApiArchive}from"./scripts/fetch-first-schema-ci.mjs";const p=JSON.parse(readFileSync("scripts/order-handoff-target.json"));await fetchVerifiedApiArchive({...process.env,GITHUB_REPOSITORY:p.repo,GITHUB_REPOSITORY_ID:String(p.repoId),GITHUB_SHA:p.sourceSha},"fbmn-order")'
+      - name: Prepare or activate the existing Order service
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
+          FBMN_PRISMA_PROVISION_TOKEN: ${{ secrets.FBMN_PRISMA_PROVISION_TOKEN }}
+          FBMN_FIRST_NPP_RELAY_TOKEN: ${{ secrets.FBMN_FIRST_NPP_RELAY_TOKEN }}
+          FBMN_ORDER_CONTROL_WRAP_KEY: ${{ secrets.FBMN_ORDER_CONTROL_WRAP_KEY }}
+          FBMN_ORDER_WEB_PUSH_EDGE_KEY: ${{ secrets.FBMN_ORDER_WEB_PUSH_EDGE_KEY }}
+          FBMN_ORDER_WEB_PUSH_VAPID_JWK: ${{ secrets.FBMN_ORDER_WEB_PUSH_VAPID_JWK }}
+        run: |
+          set -euo pipefail
+          cp scripts/{order-handoff.mjs,order-handoff-target.json,prisma-service-prepare.mjs,prisma-inventory.mjs,prisma-repository-scope.mjs,prisma-project-selection.mjs,production-api-service.mjs,first-schema-cleanup.mjs,first-schema-core.mjs} "$RUNNER_TEMP/fbmn-prisma-cli/"
+          bun "$RUNNER_TEMP/fbmn-prisma-cli/order-handoff.mjs"

@@ -51,6 +51,20 @@ class BootstrapPolicyTests(unittest.TestCase):
         raise AssertionError(path)
     def verify(self):
         return policy.verify(self.env, self.event, self.root, self.get)
+    def test_order_handoff_is_exact_control_main_owner_command(self):
+        self.event["issue"] = {"number": 1, "state": "closed", "pull_request": {
+            "url": "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1"}}
+        for command in ("/prepare fbmn order ", "/activate fbmn order "):
+            self.event["comment"]["body"] = command + self.env["GITHUB_SHA"]
+            self.assertEqual(self.verify()["operation"], "order-handoff")
+        self.event["comment"]["body"] += " extra"
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.event["comment"]["body"] = "/prepare fbmn order " + self.env["GITHUB_SHA"]
+        self.event["issue"]["number"] = 2
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_exact_protected_policy_and_reconcile_only(self):
         result = self.verify()
         self.assertEqual(result["operation"], "first-schema")

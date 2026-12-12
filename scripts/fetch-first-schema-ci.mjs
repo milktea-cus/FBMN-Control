@@ -32,6 +32,11 @@ async function main(env){
  const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
  const operation=event.comment?.body==='/activate fbmn control '+env.GITHUB_SHA?'activate-business':event.comment?.body==='/provision fbmn platform '+env.GITHUB_SHA?'provision-platform':event.comment?.body==='/deploy fbmn auth '+env.GITHUB_SHA?'activate-auth':'deploy-api';
  const name=context(env,event,operation);
+ return fetchVerifiedApiArchive(env,name);
+}
+// Cross-repository platform handoff calls this only after its independent
+// owner/environment/target proof; the artifact checks are identical.
+export async function fetchVerifiedApiArchive(env,name){
  const runs=await verifyMainCi(env,name);
  const run=runs[0];
  require(Number.isSafeInteger(run.id)&&Number.isSafeInteger(run.run_attempt)&&run.run_attempt>=1&&
