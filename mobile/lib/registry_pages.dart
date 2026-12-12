@@ -33,10 +33,10 @@ Map<String,String> parseRegistrationFields(String raw){
   if(raw.length>32768||utf8.encode(raw).length>32768)invalid();
   final b=jsonDecode(raw);
   if(b is! Map<String,dynamic>||b.length!=5||
-     !['instanceId','inventory','verificationRef','logoKey','contact'].every(b.containsKey))invalid();
+     !['instanceId','inventory','verificationRef','logoKey','contact'].every(b.containsKey)){invalid();}
   final inv=b['inventory'];
   if(inv is! Map<String,dynamic>||inv.length!=requiredInventory.length||
-    !requiredInventory.every(inv.containsKey))invalid();
+    !requiredInventory.every(inv.containsKey)){invalid();}
   String bounded(Object? value,int max){
     if(value is! String||value.isEmpty||value.length>max||value.trim()!=value||RegExp(r'[\x00-\x1f\x7f]').hasMatch(value))invalid();
     return value;
