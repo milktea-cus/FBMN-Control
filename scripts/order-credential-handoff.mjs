@@ -6,12 +6,63 @@ import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import {createPrivateKey} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {verifyMainCi} from './prisma-service-prepare.mjs';
 import {reviewedMerge} from './invitation-rollout-preflight.mjs';
 
 const control='milktea-cus/FBMN-Control',order='milktea-cus/FBMN-Order';
 const environment='fbmn-instance-production',owner=301684921,orderSha='acc4311a2340ca87a95b82cfd1a80444c202436e';
-const pins=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
+// Non-secret exact instance manifest at the pinned reviewed Order main.
+const expectedTarget={
+ "schemaVersion": 1,
+ "instanceId": "fbmn-order",
+ "displayName": "FBMN Order",
+ "productionEnabled": false,
+ "repository": {
+  "fullName": "milktea-cus/FBMN-Order",
+  "id": 1487165614,
+  "ownerId": 301684921,
+  "issue": 2,
+  "ownerType": "User",
+  "releaseActorId": 301684921
+ },
+ "backend": {
+  "prismaProjectId": "ljz0slruw02mndemnp92loz2",
+  "prismaServiceId": "cps_mzp3zeom4lzm4lze5j4c71y3",
+  "apiOrigin": "https://mzp3zeom4lzm4lze5j4c71y3.sin.prisma.build",
+  "tursoUrl": "libsql://fbmn-order-milktea.aws-ap-southeast-1.turso.io",
+  "neonAuthUrl": "https://ep-tiny-boat-bi1044kr.neonauth.c-5.ap-southeast-1.aws.neon.tech/neondb/auth"
+ },
+ "cloudflare": {
+  "accountId": "e29ec156139b3750d875a9c45ed477ec",
+  "pagesProject": "fbmn-order",
+  "pagesOrigin": "https://fbmn-order.pages.dev",
+  "imageWorker": "fbmn-order-images",
+  "imageOrigin": "https://fbmn-order-images.milktea-cus.workers.dev",
+  "imageBucket": "fbmn-order-images",
+  "releaseWorker": "fbmn-order-admin-release",
+  "releaseOrigin": "https://fbmn-order-admin-release.milktea-cus.workers.dev",
+  "releaseBucket": "fbmn-order-admin-releases"
+ },
+ "admin": {
+  "applicationId": "vn.fbmn.sales",
+  "signerSha256": "0f0fd963464a8c92f95d112009e5005e0cd41119d4476327761e088a04d5e177",
+  "firebaseProjectId": "fbmn-sales",
+  "firebaseAppId": "1:608086822197:android:ac7c19e6dd93bbe0dfd07c"
+ },
+ "connector": {
+  "protocolVersion": 1,
+  "enabled": false,
+  "origin": "https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build"
+ }
+};
+const commissioningTarget=structuredClone(expectedTarget);
+for(const [group,keys] of Object.entries({backend:['apiOrigin'],cloudflare:['imageWorker','imageOrigin','releaseWorker','releaseOrigin'],admin:['signerSha256'],connector:['origin']}))
+ for(const key of keys)commissioningTarget[group][key]=null;
+function expectedInventory(instance){
+ const {backend:b,cloudflare:c,admin:a}=instance;
+ return {prisma:{projectId:b.prismaProjectId,serviceId:b.prismaServiceId,origin:b.apiOrigin},turso:{url:b.tursoUrl},neon:{authUrl:b.neonAuthUrl},pages:{accountId:c.accountId,project:c.pagesProject,origin:c.pagesOrigin},images:{accountId:c.accountId,worker:c.imageWorker,bucket:c.imageBucket,origin:c.imageOrigin,publicBucket:false},adminRelease:{accountId:c.accountId,worker:c.releaseWorker,bucket:c.releaseBucket,origin:c.releaseOrigin,publicBucket:false,applicationId:a.applicationId,signerSha256:a.signerSha256},adminFirebase:{projectId:a.firebaseProjectId,appId:a.firebaseAppId,applicationId:a.applicationId}};
+}
 const need=(ok,code)=>{if(!ok)throw Error(code);};
 const key=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{43}$/.test(v)&&Buffer.from(v,'base64url').toString('base64url')===v;
 const edge=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -20,15 +71,14 @@ const fields=Object.freeze({
  FBMN_ORDER_CONTROL_WRAP_KEY:key,FBMN_FIRST_NPP_RELAY_TOKEN:key,FBMN_ORDER_WEB_PUSH_EDGE_KEY:edge,FBMN_ORDER_WEB_PUSH_VAPID_JWK:vapid
 });
 export function verifyDestination(repo,env,rules,policy){
- const target=policy?.target,inventory=policy?.inventory;
  need(repo?.id===1487165614&&repo.full_name===order&&repo.owner?.id===owner&&repo.owner?.type==='User'&&repo.default_branch==='main','order_repository');
  need(env?.name===environment&&Number.isSafeInteger(env.id)&&env.id>0&&env.deployment_branch_policy?.custom_branch_policies===true&&env.deployment_branch_policy?.protected_branches===false&&
   rules?.total_count===1&&rules.branch_policies?.length===1&&rules.branch_policies[0].name==='main'&&(rules.branch_policies[0].type??'branch')==='branch','order_environment');
- need(policy?.schemaVersion===1&&policy.environmentId===env.id&&target?.instanceId==='fbmn-order'&&target.productionEnabled===false&&
-  target.repository?.id===repo.id&&target.repository.fullName===order&&target.repository.ownerId===owner&&target.repository.releaseActorId===owner&&
-  target.repository.issue===2&&target.backend?.prismaProjectId===pins.projectId.replace(/^proj_/,'')&&target.backend.prismaServiceId===pins.serviceId&&
-  target.backend.tursoUrl===pins.database&&target.connector?.origin===pins.control&&inventory?.prisma?.serviceId===pins.serviceId&&
-  inventory.prisma.projectId===pins.projectId.replace(/^proj_/,'')&&inventory.turso?.url===pins.database,'order_protected_target');
+ // Match the same two exact commissioned policy shapes as Order's own
+ // protected deploy preflight. Do not accept a partly populated or unlocked target.
+ need(policy&&Object.keys(policy).sort().join(',')==='environmentId,inventory,schemaVersion,target'&&policy.schemaVersion===1&&policy.environmentId===env.id&&
+  (isDeepStrictEqual(policy.target,expectedTarget)||isDeepStrictEqual(policy.target,commissioningTarget))&&
+  (isDeepStrictEqual(policy.inventory,expectedInventory(policy.target))||isDeepStrictEqual(policy.inventory,expectedInventory(expectedTarget))),'order_protected_target');
 }
 export async function ensureSettings(values,{names,store,recheck,emit=()=>{}}){
  // Validate the complete source set before writing anything. Destination
