@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {rolloutContext,reviewedMerge,orderSha} from './invitation-rollout-preflight.mjs';
-import {receipt,controlReceipt,checkHistory} from './invitation-rollout.mjs';
+import {receipt,controlReceipt,orderReceipt,checkHistory} from './invitation-rollout.mjs';
 import {verifyOrderReadiness} from './order-handoff-probe.mjs';
 const sha='a'.repeat(40),owner=301684921,repo='milktea-cus/FBMN-Control';
 test('exact invitation rollout command, canonical owner, current source and independent policy proof',()=>{
@@ -19,6 +19,10 @@ test('exact invitation rollout command, canonical owner, current source and inde
  const compatible={...event,comment:{...event.comment,body:'/rollout fbmn control '+sha}};
  assert.deepEqual(rolloutContext(env,compatible,{...auth,operation:'control-rollout'}),{controlSha:sha,controlOnly:true});
  assert.throws(()=>rolloutContext(env,compatible,auth));
+ const target='b'.repeat(40),orderCommand={...event,comment:{...event.comment,body:'/rollout fbmn order '+sha+' '+target}};
+ assert.deepEqual(rolloutContext(env,orderCommand,{...auth,operation:'order-rollout'}),{controlSha:sha,orderSha:target,orderOnly:true});
+ assert.throws(()=>rolloutContext(env,orderCommand,auth));
+ assert.throws(()=>rolloutContext(env,{...orderCommand,comment:{...orderCommand.comment,body:orderCommand.comment.body+' extra'}},{...auth,operation:'order-rollout'}));
  assert.throws(()=>rolloutContext(env,{...compatible,comment:{...compatible.comment,body:compatible.comment.body+' extra'}},{...auth,operation:'control-rollout'}));
 });
 test('only exact merged main PR and latest matching successful CI',()=>{
@@ -61,6 +65,27 @@ test('Control-only updates reuse the last verified production candidate and reje
  assert.throws(()=>controlReceipt({...retained,previousVersion:'cpv_unknown'},sha));
  assert.throws(()=>controlReceipt(null,initialSource));
  assert.throws(()=>controlReceipt({...first,controlCandidate:null},sha));
+});
+test('Order-only updates retain an independent exact predecessor and reject cross-service candidates',()=>{
+ const previous='cpv_b86jgis0zj932alnij5ahh94',id='cps_mzp3zeom4lzm4lze5j4c71y3';
+ const first=orderReceipt(null,sha);
+ assert.deepEqual(first,{schemaVersion:1,sourceSha:sha,previousSourceSha:orderSha,previousVersion:previous,orderCandidate:null,completed:false});
+ const retained=orderReceipt({...first,orderCandidate:'cpv_neworder'},sha);
+ assert.deepEqual(orderReceipt(retained,sha),retained);
+ assert.throws(()=>orderReceipt(retained,'b'.repeat(40)),/rollout_order_incomplete/);
+ const completed=orderReceipt({...retained,completed:true},sha);
+ assert.deepEqual(orderReceipt(completed,sha),completed);
+ const next=orderReceipt(completed,'b'.repeat(40));
+ assert.equal(next.previousVersion,'cpv_neworder');assert.equal(next.previousSourceSha,sha);assert.equal(next.orderCandidate,null);
+ assert.equal(next.completed,false);
+ assert.throws(()=>orderReceipt({...retained,completed:'true'},sha));
+ assert.doesNotThrow(()=>checkHistory([{id:previous,status:'stopped',serviceId:id},{id:'cpv_neworder',status:'running',serviceId:id}],
+  'cpv_neworder',id,next.previousVersion,null));
+ assert.throws(()=>orderReceipt({...first,orderCandidate:'cpv_dbj4g5k9j5ia6r31rzukrh48'},sha));
+ assert.throws(()=>orderReceipt({...first,orderCandidate:previous},sha));
+ assert.throws(()=>orderReceipt(first,sha));
+ assert.throws(()=>orderReceipt(null,orderSha));
+ assert.throws(()=>orderReceipt({...retained,previousVersion:'cpv_wrong'},sha));
 });
 test('active business update requires normal unauthenticated response, not paused commissioning',async()=>{
  const base='https://mzp3zeom4lzm4lze5j4c71y3.sin.prisma.build',key='b'.repeat(64);

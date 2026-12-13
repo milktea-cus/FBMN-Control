@@ -45,6 +45,7 @@ def main():
     order = root / "order"
     upgrade_sha = os.environ.get("FBMN_ORDER_UPGRADE_SHA")
     operation = "order-handoff"
+    compatible = False
     if upgrade_sha is not None:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         preflight = json.loads(Path(os.environ["RUNNER_TEMP"], "fbmn-order-upgrade-preflight.json").read_text())
@@ -52,14 +53,22 @@ def main():
         rollout = (upgrade_sha == "9bc31257e4398b8cdc071c176c09fce94b43035f"
                    and preflight == {"orderSha": upgrade_sha, "controlSha": sha, "pr": 42}
                    and event["comment"]["body"] == "/rollout fbmn invitation " + sha)
+        compatible = (preflight == {"orderSha": upgrade_sha, "controlSha": sha, "orderOnly": True}
+                      and event["comment"]["body"] == "/rollout fbmn order " + sha + " " + upgrade_sha)
         incident = (preflight == {"orderSha": upgrade_sha, "controlSha": sha, "pr": 31}
                     and event["comment"]["body"] == "/upgrade fbmn order " + sha + " " + upgrade_sha)
         check(re.fullmatch("[a-f0-9]{40}", upgrade_sha) and upgrade_sha != pins["sourceSha"]
-              and (rollout or incident))
-        operation = "invitation-rollout" if rollout else "order-handoff"
+              and (compatible or rollout or incident))
+        operation = "order-rollout" if compatible else "invitation-rollout" if rollout else "order-handoff"
         pins["sourceSha"] = upgrade_sha
     check(subprocess.check_output(["git", "-C", str(order), "rev-parse", "HEAD"], text=True).strip() == pins["sourceSha"])
-    sys.path.insert(0, str(order / "infra/instance"))
+    # The newly eligible Order checkout provides data only. Never execute its
+    # Python modules with the cross-repo production config/receipt credential.
+    verifier = root / "order-policy" if compatible else order
+    if compatible:
+        check(subprocess.check_output(["git", "-C", str(verifier), "rev-parse", "HEAD"], text=True).strip()
+              == "9bc31257e4398b8cdc071c176c09fce94b43035f")
+    sys.path.insert(0, str(verifier / "infra/instance"))
     from manifest import validate_instance, load_json
     from release_policy import api, verify_environment, verify_reviewed_main
     current = validate_instance(load_json(order / "config/instance.json"))

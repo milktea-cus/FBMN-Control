@@ -25,6 +25,7 @@ const orderOld=Object.freeze({schemaVersion:1,sourceSha:'f1be936370c62f28830c629
 const controlSchema='f94d5551748476e3079d4f23815332000de680d32a759fb73430ebb034bdaa1b';
 const receiptName='FBMN_INVITATION_ROLLOUT_RECEIPT';
 const controlReceiptName='FBMN_CONTROL_COMPATIBLE_ROLLOUT_RECEIPT';
+const orderReceiptName='FBMN_ORDER_COMPATIBLE_ROLLOUT_RECEIPT';
 const initialRollout=Object.freeze({schemaVersion:1,controlSha:'dfaffd0d2497c503c41846e13d20e04abd616584',orderSha,
  controlCandidate:'cpv_dbj4g5k9j5ia6r31rzukrh48',orderCandidate:'cpv_b86jgis0zj932alnij5ahh94'});
 const api='https://api.github.com/repos/milktea-cus/FBMN-Control/environments/fbmn-instance-production/variables';
@@ -57,6 +58,23 @@ export function controlReceipt(raw,source){
  return {schemaVersion:1,sourceSha:source,previousSourceSha:raw?.sourceSha??initialRollout.controlSha,
   previousVersion:raw?.controlCandidate??initialRollout.controlCandidate,controlCandidate:null};
 }
+export function orderReceipt(raw,source){
+ need(sha(source)&&source!==initialRollout.orderSha,'rollout_receipt');
+ const allowedVersion=v=>version(v)&&!oldIds.includes(v)&&v!==initialRollout.controlCandidate;
+ if(raw!==null){
+  need(raw&&Object.keys(raw).sort().join(',')==='completed,orderCandidate,previousSourceSha,previousVersion,schemaVersion,sourceSha'&&
+   raw.schemaVersion===1&&typeof raw.completed==='boolean'&&sha(raw.sourceSha)&&sha(raw.previousSourceSha)&&raw.sourceSha!==raw.previousSourceSha&&
+   raw.sourceSha!==initialRollout.orderSha&&allowedVersion(raw.previousVersion)&&allowedVersion(raw.orderCandidate)&&
+   raw.orderCandidate!==raw.previousVersion&&raw.orderCandidate!==initialRollout.orderCandidate&&
+   (raw.previousSourceSha===initialRollout.orderSha)===(raw.previousVersion===initialRollout.orderCandidate),'rollout_receipt');
+  if(raw.sourceSha===source)return raw;
+  // A retained candidate is not a release receipt until the exact live
+  // deployment and successful Connector cycle have both been verified.
+  need(raw.completed,'rollout_order_incomplete');
+ }
+ return {schemaVersion:1,sourceSha:source,previousSourceSha:raw?.sourceSha??initialRollout.orderSha,
+  previousVersion:raw?.orderCandidate??initialRollout.orderCandidate,orderCandidate:null,completed:false};
+}
 export function checkHistory(history,live,serviceId,previous,candidate){
  need(Array.isArray(history)&&history.length<=1000&&history.every(v=>v&&version(v.id)&&
   (v.serviceId===undefined||v.serviceId===serviceId)&&typeof v.status==='string')&&
@@ -76,9 +94,11 @@ async function main(env){
  const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
  const auth=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-first-schema-policy.json'),'utf8'));
  const preflight=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-upgrade-preflight.json'),'utf8'));
- const controlOnly=preflight.controlOnly===true;
- const names=controlOnly?['fbmn-control']:['fbmn-control','fbmn-order'];
- const activeReceiptName=controlOnly?controlReceiptName:receiptName;
+ const controlOnly=preflight.controlOnly===true,orderOnly=preflight.orderOnly===true;
+ const targetOrderSha=preflight.orderSha??orderSha;
+ const targetSource=orderOnly?targetOrderSha:env.GITHUB_SHA;
+ const names=orderOnly?['fbmn-order']:controlOnly?['fbmn-control']:['fbmn-control','fbmn-order'];
+ const activeReceiptName=orderOnly?orderReceiptName:controlOnly?controlReceiptName:receiptName;
  const proof=controlOnly?null:JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-handoff-policy.json'),'utf8'));
  const recheck=async()=>{const x=await verifyRollout(env,event,auth);need(equal(x,preflight)&&(controlOnly||(proof.orderSha===x.orderSha&&proof.controlSha===x.controlSha)),'rollout_policy');};
  await recheck();
@@ -100,19 +120,21 @@ async function main(env){
  // Never change existing protected activation/maintenance records.
  async function predecessors(){
   need(equal(await variable('FBMN_CONTROL_ACTIVATION_RECEIPT'),controlOld),'rollout_control_predecessor');
-  if(controlOnly){
+  if(controlOnly||orderOnly)
    need(equal(await variable(receiptName),initialRollout),'rollout_control_predecessor');
-  }else{
+  if(!controlOnly){
    verifyActivationReceipt(await variable('FBMN_ORDER_ACTIVATION_RECEIPT'));
    need(equal(await variable('FBMN_ORDER_MAINTENANCE_RECEIPT'),orderOld),'rollout_order_predecessor');
   }
  }
  await predecessors();
- const parseReceipt=controlOnly?controlReceipt:receipt;
- let raw=await variable(activeReceiptName),record=parseReceipt(raw,env.GITHUB_SHA);
- if(controlOnly){
-  const ancestry=await fetch('https://api.github.com/repos/milktea-cus/FBMN-Control/compare/'+record.previousSourceSha+'...'+env.GITHUB_SHA,
-   {method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json'}});
+ const parseReceipt=orderOnly?orderReceipt:controlOnly?controlReceipt:receipt;
+ let raw=await variable(activeReceiptName),record=parseReceipt(raw,targetSource);
+ if(controlOnly||orderOnly){
+  const repo=orderOnly?'milktea-cus/FBMN-Order':'milktea-cus/FBMN-Control';
+  const token=orderOnly?gt:env.GH_TOKEN;
+  const ancestry=await fetch('https://api.github.com/repos/'+repo+'/compare/'+record.previousSourceSha+'...'+targetSource,
+   {method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'}});
   need(ancestry.ok,'rollout_ancestry');const compared=await ancestry.json();
   need(compared.status==='ahead'&&compared.merge_base_commit?.sha===record.previousSourceSha,'rollout_ancestry');
  }
@@ -122,7 +144,8 @@ async function main(env){
   'fbmn-control':{source:env.GITHUB_SHA,oldSource:controlOnly?record.previousSourceSha:controlOld.sourceSha,
    previous:controlOnly?record.previousVersion:controlOld.business,
    field:'controlCandidate',origin:p.control,schema:controlSchema,dir:root,entry:'control-activation-boot.mjs'},
-  'fbmn-order':{source:orderSha,oldSource:orderOld.sourceSha,previous:orderOld.candidate,
+  'fbmn-order':{source:targetOrderSha,oldSource:orderOnly?record.previousSourceSha:orderOld.sourceSha,
+   previous:orderOnly?record.previousVersion:orderOld.candidate,
    field:'orderCandidate',origin:p.origin,schema:p.schema,dir:join(env.RUNNER_TEMP,'invitation-order'),entry:'index.js'}
  };
  for(const name of names){
@@ -192,12 +215,19 @@ async function main(env){
       signal:AbortSignal.timeout(8000),headers:{'X-Tando-Client':'android'}});
      const ok=r.status===401;await r.body?.cancel().catch(()=>{});need(ok,'rollout_order_invite');
     }
+    if(orderOnly&&source===targetOrderSha){
+     for(const path of ['/api/v1/admin/settings/npp-branding','/api/v1/me/npp-branding']){
+      const r=await fetch(base+path,{method:'GET',redirect:'error',cache:'no-store',
+       signal:AbortSignal.timeout(8000),headers:{'X-Tando-Client':'android'}});
+      const ok=r.status===401;await r.body?.cancel().catch(()=>{});need(ok,'rollout_order_branding');
+     }
+    }
    }
   }
   // Prove both exact predecessors (or previously retained successors) first.
   for(const name of names){
    const t=specs[name],live=await current(name);
-   await probe(name,t.origin,live,live===t.previous?t.oldSource:t.source,controlOnly||live!==t.previous);
+   await probe(name,t.origin,live,live===t.previous?t.oldSource:t.source,controlOnly||orderOnly||live!==t.previous);
   }
   async function advance(name){
    const t=specs[name],id=t.service.id;
@@ -208,10 +238,22 @@ async function main(env){
      if(name==='fbmn-control'){
       writeFileSync(join(t.appPath,'control-activation.json'),JSON.stringify({mode:'business',sourceSha:t.source,...cfg}),{mode:0o600});
      }else{
-      copyFileSync(new URL('./order-handoff-boot.mjs',import.meta.url),join(t.appPath,'order-handoff-boot.mjs'));
-      writeFileSync(join(t.appPath,'order-handoff-proof.json'),JSON.stringify(makeHandoffProof('business',t.source,wanted)),{mode:0o600});
+      const boot=new URL('./order-handoff-boot.mjs',import.meta.url);
+      const proof=JSON.stringify(makeHandoffProof('business',t.source,wanted));
+      copyFileSync(boot,join(t.appPath,'order-handoff-boot.mjs'));
+      writeFileSync(join(t.appPath,'order-handoff-proof.json'),proof,{mode:0o600});
       writeFileSync(join(t.appPath,'index.js'),launcher);
-      const smoke=spawnSync('bun',[join(t.appPath,'index.js')],{cwd:t.appPath,
+      // Never execute a newly selected Order archive (including its Bun
+      // project configuration) on the credential-bearing deployment runner.
+      // CI tests the exact archive; here test only the trusted launcher and
+      // refusal guard with data in a fresh directory, no candidate modules.
+      const smokeDir=join(temp,'order-boot-smoke');
+      mkdirSync(smokeDir,{mode:0o700});
+      copyFileSync(boot,join(smokeDir,'order-handoff-boot.mjs'));
+      writeFileSync(join(smokeDir,'index.js'),launcher);
+      writeFileSync(join(smokeDir,'order-handoff-proof.json'),proof,{mode:0o600});
+      writeFileSync(join(smokeDir,'plan.json'),JSON.stringify({instance:'fbmn-order',sourceSha:t.source}));
+      const smoke=spawnSync('bun',[join(smokeDir,'index.js')],{cwd:smokeDir,
        env:{PATH:env.PATH,HOME:join(temp,'home')},encoding:'utf8',timeout:15000,maxBuffer:65536});
       need(smoke.status===1&&smoke.stdout.includes('FBMN_ORDER_BOOT_STARTED')&&
        smoke.stderr.includes('FBMN_ORDER_CONFIGURATION_REFUSED')&&!smoke.stdout.includes('FBMN_ORDER_CONFIGURATION_VERIFIED'),'rollout_order_smoke');
@@ -221,7 +263,7 @@ async function main(env){
      need(deployed.isOk(),'rollout_deploy_unknown');const d=deployed.value;candidate=d.deploymentId;
      need(version(candidate)&&d.appId===id&&d.projectId.replace(/^proj_/,'')===t.service.projectId.replace(/^proj_/,'')&&
       d.appName===name&&d.region==='ap-southeast-1'&&d.promoted===false,'rollout_candidate');
-     const next=parseReceipt({...record,[t.field]:candidate},env.GITHUB_SHA);
+     const next=parseReceipt({...record,[t.field]:candidate},targetSource);
      console.log('FBMN invitation '+name+' exact candidate '+candidate);
      await checkReceipt();
      try{await variable(activeReceiptName,raw===null?'POST':'PATCH',next);}catch{}
@@ -251,15 +293,29 @@ async function main(env){
    need(await current(name)===live,'rollout_live');
    console.log('FBMN invitation '+name+' live '+JSON.stringify({sourceSha:t.source,version:live,serviceId:id}));
   }
-  await advance('fbmn-control');
+  if(!orderOnly)await advance('fbmn-control');
   const missing=await requestStatus(roles['fbmn-resolver'].origin,'/api/v1/resolve',{body:{code:'NO-'+randomBytes(12).toString('hex').toUpperCase(),protocolVersion:1}});
   need(missing.status===404,'rollout_resolver');
   if(!controlOnly){
    await advance('fbmn-order');
    const synced=await firstTick();
    need(synced,'rollout_first_cycle');
+   if(orderOnly){
+    // Recheck exact source, deployment identity and receipt after the cycle.
+    // Persist completion separately from candidate retention, with readback.
+    await recheck();
+    need(await current('fbmn-order')===record.orderCandidate,'rollout_live');
+    if(!record.completed){
+     const completed=parseReceipt({...record,completed:true},targetSource);
+     await checkReceipt();
+     try{await variable(activeReceiptName,'PATCH',completed);}catch{}
+     const observed=await variable(activeReceiptName);
+     need(equal(observed,completed),'rollout_receipt_write');
+     raw=observed;record=completed;
+    }
+   }
   }
-  console.log((controlOnly?'FBMN compatible Control rollout complete ':'FBMN invitation backend rollout complete ')+JSON.stringify(record));
+  console.log((orderOnly?'FBMN compatible Order rollout complete ':controlOnly?'FBMN compatible Control rollout complete ':'FBMN invitation backend rollout complete ')+JSON.stringify(record));
  }finally{rmSync(temp,{recursive:true,force:true});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main(process.env).catch(e=>{
