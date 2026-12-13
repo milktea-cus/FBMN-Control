@@ -41,7 +41,10 @@ boundary remains unchanged. No automatic runtime deployment.
    publicly exposing or logging the payload. The authorized job polls for
    up to two minutes, including transient timeout retries. Refresh the
    trusted GitHub JWKS snapshot if needed; never accept an unsigned token.
-3. The Control coordinator retains the existing platform token. The reviewed
+3. The separate preparation job installs and tests the pinned Order dependencies
+   without OIDC, environment secrets or catalog data. The protected coordinator
+   job verifies the exact-run dependency archive digest before using it.
+   The Control coordinator retains the existing platform token. The reviewed
    Order code runs in an isolated child environment with only a one-hour JWT
    scoped to the exact database and phase, no platform or GitHub/OIDC token.
    The protected runner remains the trust boundary, not a sandbox against

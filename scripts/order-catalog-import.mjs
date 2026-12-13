@@ -70,14 +70,18 @@ async function payload(env){
 // Keep platform API authority in the Control coordinator. The reviewed Order
 // importer and its dependencies run in a child with only the exact DB JWT.
 export function dbChildEnvironment(env){return {PATH:env.PATH??""};}
+export function dbChildError(stderr){
+ const allowed=/^(?:payload_[a-z_]+|schema_unverified|npp_paused|npp_state_invalid|group_conflict|sku_conflict|existing_conflict|partial_catalog_conflict|catalog_changed_since_backup|transaction_readback_failed|postcommit_readback_failed|before_effective_date|backup_unverified|db_scope|db_operation_failed)$/;
+ const matches=String(stderr??"").split(/\r?\n/).map(s=>s.trim()).filter(s=>allowed.test(s));
+ return matches.length===1?matches[0]:"db_operation_failed";
+}
 function dbOperation(env,input){
  const r=spawnSync(process.execPath,["--experimental-sqlite",new URL("./order-catalog-db.mjs",import.meta.url).pathname],{
   env:dbChildEnvironment(env),input:JSON.stringify({...input,workspace:env.GITHUB_WORKSPACE}),
   encoding:"utf8",timeout:90000,maxBuffer:65536
  });
  if(r.status!==0||r.error){
-  const code=(r.stderr??"").trim();
-  throw Error(/^(?:payload_[a-z_]+|schema_unverified|npp_paused|npp_state_invalid|group_conflict|sku_conflict|existing_conflict|partial_catalog_conflict|catalog_changed_since_backup|transaction_readback_failed|postcommit_readback_failed|before_effective_date|backup_unverified|db_scope|db_operation_failed)$/.test(code)?code:"db_operation_failed");
+  throw Error(dbChildError(r.stderr));
  }
  const out=JSON.parse(r.stdout);
  need(out&&typeof out==="object"&&!Array.isArray(out),"db_operation_failed");

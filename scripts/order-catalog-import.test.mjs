@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {validateDbInput} from "./order-catalog-db.mjs";
-import {authorize,ORDER_SHA,PAYLOAD_SHA,pollPayload,dbChildEnvironment,provider} from "./order-catalog-import.mjs";
+import {authorize,ORDER_SHA,PAYLOAD_SHA,pollPayload,dbChildEnvironment,dbChildError,provider} from "./order-catalog-import.mjs";
 const sha="a".repeat(40),actor={id:301684921,login:"milktea-cus",type:"User"};
 const env={GITHUB_SHA:sha,GITHUB_REPOSITORY:"milktea-cus/FBMN-Control",GITHUB_REPOSITORY_ID:"1489891113",GITHUB_REPOSITORY_OWNER_ID:"301684921",GITHUB_ACTOR_ID:"301684921",GITHUB_ACTOR:"milktea-cus",GITHUB_REF:"refs/heads/main",GITHUB_RUN_ATTEMPT:"1",GITHUB_EVENT_NAME:"issue_comment",GITHUB_RUN_ID:"123"};
 const event={action:"created",repository:{id:1489891113,full_name:env.GITHUB_REPOSITORY,default_branch:"main",owner:actor},issue:{number:1,state:"closed",pull_request:{url:"https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1"}},sender:actor,comment:{user:actor,body:"/catalog fbmn order "+sha+" "+ORDER_SHA+" "+PAYLOAD_SHA}};
@@ -35,4 +35,11 @@ test("provider never mints a writable token for a recovery copy or unrelated DB"
  await assert.rejects(p.jwt("fbmn-control",true),/provider_target_mismatch/);
  assert.equal(calls,0);
  assert.equal(await p.jwt("fbmn-order",true),"a.b.c");
+});
+
+test("safe DB diagnostics survive SQLite experimental warning",()=>{
+ assert.equal(dbChildError("(node:123) ExperimentalWarning: SQLite is an experimental feature\npostcommit_readback_failed\n"),"postcommit_readback_failed");
+ assert.equal(dbChildError("catalog_changed_since_backup\n(node:123) ExperimentalWarning: SQLite\n"),"catalog_changed_since_backup");
+ assert.equal(dbChildError("private details\n"),"db_operation_failed");
+ assert.equal(dbChildError("npp_paused\npostcommit_readback_failed\n"),"db_operation_failed");
 });
