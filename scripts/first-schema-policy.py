@@ -201,9 +201,12 @@ def verify(env, event, root, get=github):
                           or re.fullmatch(r"/upgrade fbmn order " + sha + r" [a-f0-9]{40}", body or ""))
                      and issue.get("number") == 1 and issue.get("state") == "closed"
                      and (issue.get("pull_request") or {}).get("url") == "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1")
+    invitation_rollout = (spec["instance"] == "fbmn-control" and body == "/rollout fbmn invitation " + sha
+                          and issue.get("number") == 1 and issue.get("state") == "closed"
+                          and (issue.get("pull_request") or {}).get("url") == "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1")
     apk_operation = next((op for op in ("bootstrap", "publish")
                           if spec["instance"] == "fbmn-control" and body == "/apk " + op + " control " + sha), None)
-    require(order_handoff or business_activation or apk_operation or auth_activation or body == "/deploy fbmn api " + sha or body == "/turso bootstrap " + sha or reconcile is not None, "untrusted_context")
+    require(invitation_rollout or order_handoff or business_activation or apk_operation or auth_activation or body == "/deploy fbmn api " + sha or body == "/turso bootstrap " + sha or reconcile is not None, "untrusted_context")
     actor = env.get("GITHUB_ACTOR", "")
     require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9-]{0,38}", actor)
             and all(u.get("id") == OWNER and u.get("type") == "User" and u.get("login") == actor
@@ -254,7 +257,7 @@ def verify(env, event, root, get=github):
         require(permission.get("permission") == "admin" and permission.get("user", {}).get("id") == OWNER,
                 "release_actor_mismatch")
         require(get(prefix + "/branches/main").get("commit", {}).get("sha") == sha, "main_advanced")
-    return {"instance": spec["instance"], "sourceSha": sha, "operation": "order-handoff" if order_handoff else "activate-business" if business_activation else "apk-" + apk_operation if apk_operation else "reconcile" if reconcile else ("activate-auth" if auth_activation else ("deploy-api" if body == "/deploy fbmn api " + sha else "first-schema")),
+    return {"instance": spec["instance"], "sourceSha": sha, "operation": "invitation-rollout" if invitation_rollout else "order-handoff" if order_handoff else "activate-business" if business_activation else "apk-" + apk_operation if apk_operation else "reconcile" if reconcile else ("activate-auth" if auth_activation else ("deploy-api" if body == "/deploy fbmn api " + sha else "first-schema")),
             "versionId": reconcile[1] if reconcile else None,
             "serviceId": spec["service"], "productionAuthorized": False}
 

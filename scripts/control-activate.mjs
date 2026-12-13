@@ -19,7 +19,7 @@ const api='https://api.github.com/repos/'+repo+'/environments/'+envName;
 const schema='f94d5551748476e3079d4f23815332000de680d32a759fb73430ebb034bdaa1b';
 const old=Object.freeze({id:'cpv_d9o0o11tlks8v4a7af5eb1re',sourceSha:'a7ee23c785086a16470db8cebfd7a4a8525dc6c4',origin:'https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build'});
 const roleSource='95c296c5b0eeea2b0568cef74272f27a05b672c5';
-const roles=Object.freeze({
+export const roles=Object.freeze({
  'fbmn-resolver':{projectId:'proj_ey2follam398fl58010khks6',branchId:'br_hqnxp0xz2u88cca3z6zm7gni',serviceId:'cps_cfa7z25cak13yhu4ooruzsdw',deploymentId:'cpv_d4sc275k8vofwfsy8c9xhvjf',origin:'https://cfa7z25cak13yhu4ooruzsdw.sin.prisma.build'},
  'fbmn-relay':{projectId:'proj_zv80yf07otrxi65lonb8f031',branchId:'br_gm5bl99tx73iax0kg83x5zfn',serviceId:'cps_n2bixfpxboeo1wg6u3kyc1v9',deploymentId:'cpv_ijjvk3utabke45xgfx1t22bq',origin:relayOrigin}
 });
@@ -72,14 +72,14 @@ async function gh(path,token,method='GET',body){
  if(method!=='GET'){await response.body?.cancel();return null;}
  return response.json();
 }
-async function requestStatus(base,path,{body,key}={}){
+export async function requestStatus(base,path,{body,key}={}){
  const r=await fetch(base+path,{method:body===undefined?'GET':'POST',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json',...(body===undefined?{}:{'Content-Type':'application/json'}),...(key?{Authorization:'Bearer '+key}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});
  const status=r.status;let value=null;
  if(r.ok&&r.headers.get('content-type')?.includes('application/json'))value=await r.json();
  else await r.body?.cancel();
  return {status,value};
 }
-async function probe(base,source,business,key){
+export async function probe(base,source,business,key){
  const code='NO-'+randomBytes(12).toString('hex').toUpperCase(),body={code,protocolVersion:1};
  for(let i=0;i<25;i++){
   try{

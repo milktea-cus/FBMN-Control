@@ -44,12 +44,19 @@ def main():
     pins = json.loads((root / "scripts/order-handoff-target.json").read_text())
     order = root / "order"
     upgrade_sha = os.environ.get("FBMN_ORDER_UPGRADE_SHA")
+    operation = "order-handoff"
     if upgrade_sha is not None:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
         preflight = json.loads(Path(os.environ["RUNNER_TEMP"], "fbmn-order-upgrade-preflight.json").read_text())
+        sha = os.environ["GITHUB_SHA"]
+        rollout = (upgrade_sha == "9bc31257e4398b8cdc071c176c09fce94b43035f"
+                   and preflight == {"orderSha": upgrade_sha, "controlSha": sha, "pr": 42}
+                   and event["comment"]["body"] == "/rollout fbmn invitation " + sha)
+        incident = (preflight == {"orderSha": upgrade_sha, "controlSha": sha, "pr": 31}
+                    and event["comment"]["body"] == "/upgrade fbmn order " + sha + " " + upgrade_sha)
         check(re.fullmatch("[a-f0-9]{40}", upgrade_sha) and upgrade_sha != pins["sourceSha"]
-              and preflight == {"orderSha": upgrade_sha, "controlSha": os.environ["GITHUB_SHA"], "pr": 31}
-              and event["comment"]["body"] == "/upgrade fbmn order " + os.environ["GITHUB_SHA"] + " " + upgrade_sha)
+              and (rollout or incident))
+        operation = "invitation-rollout" if rollout else "order-handoff"
         pins["sourceSha"] = upgrade_sha
     check(subprocess.check_output(["git", "-C", str(order), "rev-parse", "HEAD"], text=True).strip() == pins["sourceSha"])
     sys.path.insert(0, str(order / "infra/instance"))
@@ -62,7 +69,7 @@ def main():
     proof = verify_reviewed_main(current["repository"], {**os.environ, "GITHUB_SHA": pins["sourceSha"]},
                                  current["admin"]["applicationId"], api)
     auth = json.loads(Path(os.environ["RUNNER_TEMP"], "fbmn-first-schema-policy.json").read_text())
-    check(auth["instance"] == "fbmn-control" and auth["operation"] == "order-handoff"
+    check(auth["instance"] == "fbmn-control" and auth["operation"] == operation
           and auth["sourceSha"] == os.environ["GITHUB_SHA"] and auth["productionAuthorized"] is False)
     Path(os.environ["RUNNER_TEMP"], "fbmn-order-handoff-policy.json").write_text(json.dumps({
         "orderSha": pins["sourceSha"], "controlSha": os.environ["GITHUB_SHA"], **proof}))
