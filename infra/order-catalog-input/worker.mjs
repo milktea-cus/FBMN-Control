@@ -1,7 +1,7 @@
 import {authorize} from "./oidc.mjs";
 import {validPolicy} from "./catalog-policy.mjs";
 const reply=(body,status=200)=>new Response(body,{status,headers:{"Content-Type":"text/plain; charset=utf-8","Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
-export async function handle(request,env,fetcher=globalThis.fetch){
+export async function handle(request,env,fetcher=(url,init)=>globalThis.fetch(url,init)){
  try{
   const url=new URL(request.url);
   if(request.method!=="GET"||url.pathname!=="/v1/payload"||url.search||url.hash)return reply("Not found",404);

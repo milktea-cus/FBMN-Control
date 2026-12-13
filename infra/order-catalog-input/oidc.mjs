@@ -84,7 +84,7 @@ async function fetchLiveJwks(fetcher) {
         method: 'GET', redirect: 'manual',
         headers: {Accept:'application/json',
           'User-Agent':'fbmn-catalog-input/1'},
-        signal: AbortSignal.timeout(5000)
+        signal: AbortSignal.timeout(3000)
       });
       if (response.ok && !response.redirected) return response;
       try { await response.body?.cancel(); } catch {}

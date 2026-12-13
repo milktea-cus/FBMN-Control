@@ -32,3 +32,10 @@ test("different run, SHA, actor, workflow, expiry, signature refuse",async()=>{
  assert.equal((await handle(req(parts.join(".")),env,fetcher)).status,403);
  assert.equal((await handle(req(t),{...env,FBMN_CATALOG_INPUT_POLICY:JSON.stringify({...policy,expiresAt:now-1})},fetcher)).status,403);
 });
+
+test("fresh JWKS snapshot still authorizes after both live fetches fail",async()=>{
+ let calls=0;
+ const snapshot={schema:1,issuer:claims.iss,jwksUri:claims.iss+"/.well-known/jwks",fetchedAt:now,keys:[jwk]};
+ const res=await handle(req(token()),{...env,GITHUB_JWKS_SNAPSHOT:JSON.stringify(snapshot)},async()=>{calls++;throw Error("timeout");});
+ assert.equal(calls,2);assert.equal(res.status,200);assert.equal(await res.text(),payload);
+});
