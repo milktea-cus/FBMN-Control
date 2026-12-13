@@ -1,6 +1,6 @@
 import type {PrismaClient,Instance} from "@prisma/client";
 import {object,exact,string,identifier,instanceId,integer,email,boolean,instant,secret,digest,matches,inventoryFor,sameTargets,invalid,conflict,denied} from "./validation";
-import {audit,commandView,expected,owner,initialOwner,pendingOwner,fresh,type Owner,type PendingOwner} from "./registry";
+import {audit,commandView,expected,owner,initialOwner,pendingOwner,type Owner,type PendingOwner} from "./registry";
 
 const baseKeys=["protocolVersion","instanceId","requestId","credentialId","generation"];
 const fields:Record<string,string[]>={confirm:[],enroll:["credential","schemaVersion","inventory"],rotate:["nextCredentialId","nextCredential","nextGeneration"],
@@ -41,7 +41,9 @@ export class Connector {
       if(endpoint==="confirm")return {...header,ok:true};
       if(endpoint==="customer-invite"){
         const ownerId=identifier(b.ownerId),actual=owner(n);
-        if(!linkOrigin||!fresh(n,now)||!actual?.active||actual.id!==ownerId||
+        // Heartbeat freshness is monitoring, not route revocation.
+        // The authenticated NPP API independently checks the local Owner.
+        if(!linkOrigin||!n.lastHeartbeat||!actual?.active||actual.id!==ownerId||
           n.actualPaused||n.desiredPaused||n.heartbeatCursor!==n.cursor||pendingOwner(n))return {...header,ok:true,invite:null};
         const route=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
         if(!route||route.state!=="ACTIVE")return {...header,ok:true,invite:null};

@@ -1,4 +1,4 @@
-// Compatible update of the two existing business services only.
+// Compatible update of existing business services; Control-only releases do not redeploy Order.
 // Preserve the original activation and maintenance receipts, variables,
 // schema, paired connector, Owner, Resolver/Relay and scheduler.
 import {readFileSync,writeFileSync,copyFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
@@ -24,11 +24,13 @@ const controlOld=Object.freeze({sourceSha:'7c19e07a3f63a00b6a804120257c7bee881d8
 const orderOld=Object.freeze({schemaVersion:1,sourceSha:'f1be936370c62f28830c6294912ee72e1ff35707',predecessor:'cpv_cdlekxuoe0i0bpivj0f5bp44',candidate:'cpv_br6ontwv28isqkru6im8aejv'});
 const controlSchema='f94d5551748476e3079d4f23815332000de680d32a759fb73430ebb034bdaa1b';
 const receiptName='FBMN_INVITATION_ROLLOUT_RECEIPT';
+const controlReceiptName='FBMN_CONTROL_COMPATIBLE_ROLLOUT_RECEIPT';
+const initialRollout=Object.freeze({schemaVersion:1,controlSha:'dfaffd0d2497c503c41846e13d20e04abd616584',orderSha,
+ controlCandidate:'cpv_dbj4g5k9j5ia6r31rzukrh48',orderCandidate:'cpv_b86jgis0zj932alnij5ahh94'});
 const api='https://api.github.com/repos/milktea-cus/FBMN-Control/environments/fbmn-instance-production/variables';
 const need=(v,code)=>{if(!v)throw Error(code);};
 const version=v=>typeof v==='string'&&/^cpv_[a-z0-9]+$/.test(v);
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
-const names=['fbmn-control','fbmn-order'];
 const oldIds=[controlOld.recovery,controlOld.business,orderOld.predecessor,orderOld.candidate,p.oldId,'cpv_t07avf9o7aurxg5xnyhmlq7d'];
 export function receipt(raw,controlSha){
  need(sha(controlSha),'rollout_receipt');
@@ -38,6 +40,22 @@ export function receipt(raw,controlSha){
   [raw.controlCandidate,raw.orderCandidate].every(v=>v===null||version(v)&&!oldIds.includes(v))&&
   (!raw.orderCandidate||raw.controlCandidate&&raw.orderCandidate!==raw.controlCandidate),'rollout_receipt');
  return raw;
+}
+// Reuse the last recorded candidate only if it is actually live, its
+// stable source proof matches, and no unknown active version exists.
+export function controlReceipt(raw,source){
+ need(sha(source)&&source!==initialRollout.controlSha,'rollout_receipt');
+ const allowedVersion=v=>version(v)&&!oldIds.includes(v)&&v!==initialRollout.orderCandidate;
+ if(raw!==null){
+  need(raw&&Object.keys(raw).sort().join(',')==='controlCandidate,previousSourceSha,previousVersion,schemaVersion,sourceSha'&&
+   raw.schemaVersion===1&&sha(raw.sourceSha)&&sha(raw.previousSourceSha)&&raw.sourceSha!==raw.previousSourceSha&&
+   raw.sourceSha!==initialRollout.controlSha&&allowedVersion(raw.previousVersion)&&allowedVersion(raw.controlCandidate)&&
+   raw.controlCandidate!==raw.previousVersion&&raw.controlCandidate!==initialRollout.controlCandidate&&
+   (raw.previousSourceSha===initialRollout.controlSha)===(raw.previousVersion===initialRollout.controlCandidate),'rollout_receipt');
+  if(raw.sourceSha===source)return raw;
+ }
+ return {schemaVersion:1,sourceSha:source,previousSourceSha:raw?.sourceSha??initialRollout.controlSha,
+  previousVersion:raw?.controlCandidate??initialRollout.controlCandidate,controlCandidate:null};
 }
 export function checkHistory(history,live,serviceId,previous,candidate){
  need(Array.isArray(history)&&history.length<=1000&&history.every(v=>v&&version(v.id)&&
@@ -58,14 +76,17 @@ async function main(env){
  const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
  const auth=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-first-schema-policy.json'),'utf8'));
  const preflight=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-upgrade-preflight.json'),'utf8'));
- const proof=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-handoff-policy.json'),'utf8'));
- const recheck=async()=>{const x=await verifyRollout(env,event,auth);need(equal(x,preflight)&&proof.orderSha===x.orderSha&&proof.controlSha===x.controlSha,'rollout_policy');};
+ const controlOnly=preflight.controlOnly===true;
+ const names=controlOnly?['fbmn-control']:['fbmn-control','fbmn-order'];
+ const activeReceiptName=controlOnly?controlReceiptName:receiptName;
+ const proof=controlOnly?null:JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-handoff-policy.json'),'utf8'));
+ const recheck=async()=>{const x=await verifyRollout(env,event,auth);need(equal(x,preflight)&&(controlOnly||(proof.orderSha===x.orderSha&&proof.controlSha===x.controlSha)),'rollout_policy');};
  await recheck();
  const gt=env.FBMN_GITHUB_CONFIG_TOKEN,pt=env.FBMN_PRISMA_PROVISION_TOKEN,key=env.FBMN_RESOLVER_LOOKUP_KEY;
  need(typeof pt==='string'&&pt.length>=20&&/^[A-Za-z0-9_-]{43}$/.test(key??''),'rollout_credential');
  const keys={FBMN_ORDER_CONTROL_WRAP_KEY:env.FBMN_ORDER_CONTROL_WRAP_KEY,FBMN_ORDER_WEB_PUSH_EDGE_KEY:env.FBMN_ORDER_WEB_PUSH_EDGE_KEY,
   FBMN_ORDER_WEB_PUSH_VAPID_JWK:env.FBMN_ORDER_WEB_PUSH_VAPID_JWK};
- const wanted=desiredVariables(keys,env.FBMN_FIRST_NPP_RELAY_TOKEN);
+ const wanted=controlOnly?null:desiredVariables(keys,env.FBMN_FIRST_NPP_RELAY_TOKEN);
  async function variable(name,method='GET',value){
   const path=method==='POST'?api:api+'/'+name;
   const r=await fetch(path,{method,redirect:'error',signal:AbortSignal.timeout(20000),
@@ -79,14 +100,27 @@ async function main(env){
  // Never change existing protected activation/maintenance records.
  async function predecessors(){
   need(equal(await variable('FBMN_CONTROL_ACTIVATION_RECEIPT'),controlOld),'rollout_control_predecessor');
-  verifyActivationReceipt(await variable('FBMN_ORDER_ACTIVATION_RECEIPT'));
-  need(equal(await variable('FBMN_ORDER_MAINTENANCE_RECEIPT'),orderOld),'rollout_order_predecessor');
+  if(controlOnly){
+   need(equal(await variable(receiptName),initialRollout),'rollout_control_predecessor');
+  }else{
+   verifyActivationReceipt(await variable('FBMN_ORDER_ACTIVATION_RECEIPT'));
+   need(equal(await variable('FBMN_ORDER_MAINTENANCE_RECEIPT'),orderOld),'rollout_order_predecessor');
+  }
  }
  await predecessors();
+ const parseReceipt=controlOnly?controlReceipt:receipt;
+ let raw=await variable(activeReceiptName),record=parseReceipt(raw,env.GITHUB_SHA);
+ if(controlOnly){
+  const ancestry=await fetch('https://api.github.com/repos/milktea-cus/FBMN-Control/compare/'+record.previousSourceSha+'...'+env.GITHUB_SHA,
+   {method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json'}});
+  need(ancestry.ok,'rollout_ancestry');const compared=await ancestry.json();
+  need(compared.status==='ahead'&&compared.merge_base_commit?.sha===record.previousSourceSha,'rollout_ancestry');
+ }
  const cfg=verifyRoleReceipt(await variable('FBMN_PLATFORM_ROLES_RECEIPT'),key);
  const root=join(env.RUNNER_TEMP,'invitation-control');
  const specs={
-  'fbmn-control':{source:env.GITHUB_SHA,oldSource:controlOld.sourceSha,previous:controlOld.business,
+  'fbmn-control':{source:env.GITHUB_SHA,oldSource:controlOnly?record.previousSourceSha:controlOld.sourceSha,
+   previous:controlOnly?record.previousVersion:controlOld.business,
    field:'controlCandidate',origin:p.control,schema:controlSchema,dir:root,entry:'control-activation-boot.mjs'},
   'fbmn-order':{source:orderSha,oldSource:orderOld.sourceSha,previous:orderOld.candidate,
    field:'orderCandidate',origin:p.origin,schema:p.schema,dir:join(env.RUNNER_TEMP,'invitation-order'),entry:'index.js'}
@@ -96,9 +130,11 @@ async function main(env){
   const plan=validatePlan(JSON.parse(readFileSync(join(t.dir,'fbmn-first-schema-plan.json'),'utf8')));
   need(plan.instance===name&&plan.sourceSha===t.source&&plan.sha256===t.schema,'rollout_schema_or_artifact');
  }
- const profile=JSON.parse(readFileSync(join(specs['fbmn-order'].appPath,'dist/instance.public.json'),'utf8'));
- const checked=JSON.parse(readFileSync(join(env.GITHUB_WORKSPACE,'order/backend/instance.public.json'),'utf8'));
- need(equal(profile,checked)&&profile.instanceId==='fbmn-order'&&profile.controlOrigin===p.control,'rollout_order_artifact');
+ if(!controlOnly){
+  const profile=JSON.parse(readFileSync(join(specs['fbmn-order'].appPath,'dist/instance.public.json'),'utf8'));
+  const checked=JSON.parse(readFileSync(join(env.GITHUB_WORKSPACE,'order/backend/instance.public.json'),'utf8'));
+  need(equal(profile,checked)&&profile.instanceId==='fbmn-order'&&profile.controlOrigin===p.control,'rollout_order_artifact');
+ }
  const {ComputeClient,PreBuilt}=await import('@prisma/compute-sdk'),{createManagementApiClient}=await import('@prisma/management-api-sdk');
  const sdk=new ComputeClient(createManagementApiClient({token:pt}));
  async function app(id){const r=await sdk.showApp({appId:id});need(r.isOk(),'rollout_provider');return r.value;}
@@ -125,10 +161,9 @@ async function main(env){
     /^(TANDO_|FBMN_CUSTOMER_FCM_|FBMN_RELAY_|FIREBASE_|GOOGLE_APPLICATION_CREDENTIALS$)/;
    need(new Set(variables).size===variables.length&&needed.every(k=>variables.includes(k))&&!variables.some(k=>forbidden.test(k)),'rollout_variables');
   }
-  let raw=await variable(receiptName),record=receipt(raw,env.GITHUB_SHA);
   async function checkReceipt(){
    await predecessors();
-   need(equal(await variable(receiptName),raw),'rollout_receipt_changed');
+   need(equal(await variable(activeReceiptName),raw),'rollout_receipt_changed');
   }
   async function current(name,override=record){
    const t=specs[name],id=t.service.id;
@@ -162,7 +197,7 @@ async function main(env){
   // Prove both exact predecessors (or previously retained successors) first.
   for(const name of names){
    const t=specs[name],live=await current(name);
-   await probe(name,t.origin,live,live===t.previous?t.oldSource:t.source,live!==t.previous);
+   await probe(name,t.origin,live,live===t.previous?t.oldSource:t.source,controlOnly||live!==t.previous);
   }
   async function advance(name){
    const t=specs[name],id=t.service.id;
@@ -186,11 +221,11 @@ async function main(env){
      need(deployed.isOk(),'rollout_deploy_unknown');const d=deployed.value;candidate=d.deploymentId;
      need(version(candidate)&&d.appId===id&&d.projectId.replace(/^proj_/,'')===t.service.projectId.replace(/^proj_/,'')&&
       d.appName===name&&d.region==='ap-southeast-1'&&d.promoted===false,'rollout_candidate');
-     const next=receipt({...record,[t.field]:candidate},env.GITHUB_SHA);
+     const next=parseReceipt({...record,[t.field]:candidate},env.GITHUB_SHA);
      console.log('FBMN invitation '+name+' exact candidate '+candidate);
      await checkReceipt();
-     try{await variable(receiptName,raw===null?'POST':'PATCH',next);}catch{}
-     const observed=await variable(receiptName);
+     try{await variable(activeReceiptName,raw===null?'POST':'PATCH',next);}catch{}
+     const observed=await variable(activeReceiptName);
      if(!equal(observed,next)){
       // If absence is confirmed, stop only the exact SDK-returned candidate.
       // Otherwise never adopt or stop an ambiguous version.
@@ -219,10 +254,12 @@ async function main(env){
   await advance('fbmn-control');
   const missing=await requestStatus(roles['fbmn-resolver'].origin,'/api/v1/resolve',{body:{code:'NO-'+randomBytes(12).toString('hex').toUpperCase(),protocolVersion:1}});
   need(missing.status===404,'rollout_resolver');
-  await advance('fbmn-order');
-  const synced=await firstTick();
-  need(synced,'rollout_first_cycle');
-  console.log('FBMN invitation backend rollout complete '+JSON.stringify(record));
+  if(!controlOnly){
+   await advance('fbmn-order');
+   const synced=await firstTick();
+   need(synced,'rollout_first_cycle');
+  }
+  console.log((controlOnly?'FBMN compatible Control rollout complete ':'FBMN invitation backend rollout complete ')+JSON.stringify(record));
  }finally{rmSync(temp,{recursive:true,force:true});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main(process.env).catch(e=>{

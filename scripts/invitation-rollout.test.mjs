@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {rolloutContext,reviewedMerge,orderSha} from './invitation-rollout-preflight.mjs';
-import {receipt,checkHistory} from './invitation-rollout.mjs';
+import {receipt,controlReceipt,checkHistory} from './invitation-rollout.mjs';
 import {verifyOrderReadiness} from './order-handoff-probe.mjs';
 const sha='a'.repeat(40),owner=301684921,repo='milktea-cus/FBMN-Control';
 test('exact invitation rollout command, canonical owner, current source and independent policy proof',()=>{
@@ -16,6 +16,10 @@ test('exact invitation rollout command, canonical owner, current source and inde
  assert.throws(()=>rolloutContext(env,event,{...auth,operation:'order-handoff'}));
  assert.throws(()=>rolloutContext(env,{...event,comment:{...event.comment,body:event.comment.body+' extra'}},auth));
  assert.throws(()=>rolloutContext(env,{...event,issue:{...event.issue,state:'open'}},auth));
+ const compatible={...event,comment:{...event.comment,body:'/rollout fbmn control '+sha}};
+ assert.deepEqual(rolloutContext(env,compatible,{...auth,operation:'control-rollout'}),{controlSha:sha,controlOnly:true});
+ assert.throws(()=>rolloutContext(env,compatible,auth));
+ assert.throws(()=>rolloutContext(env,{...compatible,comment:{...compatible.comment,body:compatible.comment.body+' extra'}},{...auth,operation:'control-rollout'}));
 });
 test('only exact merged main PR and latest matching successful CI',()=>{
  const repo={id:1},head='b'.repeat(40),pull={merged:true,state:'closed',merge_commit_sha:sha,
@@ -38,6 +42,25 @@ test('exact rollout receipt preserves predecessors and rejects unknown active ve
  assert.throws(()=>receipt({...r,controlCandidate:old},sha));
  assert.throws(()=>receipt({...next,orderCandidate:next.controlCandidate},sha));
  assert.throws(()=>receipt(next,'b'.repeat(40)));
+});
+test('Control-only updates reuse the last verified production candidate and reject unknown active versions',()=>{
+ const initialSource='dfaffd0d2497c503c41846e13d20e04abd616584',initial='cpv_dbj4g5k9j5ia6r31rzukrh48',id='cps_rzkrr02qigc09kqiezhjf5lz';
+ const first=controlReceipt(null,sha);
+ assert.deepEqual(first,{schemaVersion:1,sourceSha:sha,previousSourceSha:initialSource,previousVersion:initial,controlCandidate:null});
+ const retained=controlReceipt({...first,controlCandidate:'cpv_new'},sha);
+ assert.deepEqual(controlReceipt(retained,sha),retained);
+ const next=controlReceipt(retained,'b'.repeat(40));
+ assert.equal(next.previousVersion,'cpv_new');
+ assert.equal(next.previousSourceSha,sha);
+ assert.equal(next.controlCandidate,null);
+ const before=[{id:initial,status:'stopped',serviceId:id},{id:'cpv_new',status:'running',serviceId:id}];
+ assert.doesNotThrow(()=>checkHistory(before,'cpv_new',id,next.previousVersion,next.controlCandidate));
+ assert.throws(()=>checkHistory(before.map(v=>({...v,status:'running'})),'cpv_new',id,next.previousVersion,null));
+ assert.throws(()=>controlReceipt({...first,controlCandidate:initial},sha));
+ assert.throws(()=>controlReceipt({...first,controlCandidate:'cpv_b86jgis0zj932alnij5ahh94'},sha));
+ assert.throws(()=>controlReceipt({...retained,previousVersion:'cpv_unknown'},sha));
+ assert.throws(()=>controlReceipt(null,initialSource));
+ assert.throws(()=>controlReceipt({...first,controlCandidate:null},sha));
 });
 test('active business update requires normal unauthenticated response, not paused commissioning',async()=>{
  const base='https://mzp3zeom4lzm4lze5j4c71y3.sin.prisma.build',key='b'.repeat(64);

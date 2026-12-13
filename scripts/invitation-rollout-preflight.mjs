@@ -1,4 +1,4 @@
-// Narrow reviewed production update for the approved NPP QR feature.
+// Exact reviewed compatible production updates on the established services.
 import {readFileSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -9,6 +9,7 @@ const control='milktea-cus/FBMN-Control',order='milktea-cus/FBMN-Order',owner=30
 const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const need=(v,code)=>{if(!v)throw Error(code);};
 export function rolloutContext(env,event,auth){
+ const controlOnly=event?.comment?.body==='/rollout fbmn control '+env.GITHUB_SHA;
  need(env.GITHUB_REPOSITORY===control&&env.GITHUB_REPOSITORY_ID==='1489891113'&&
   env.GITHUB_REPOSITORY_OWNER_ID===String(owner)&&env.GITHUB_ACTOR_ID===String(owner)&&
   env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_EVENT_NAME==='issue_comment'&&
@@ -17,11 +18,11 @@ export function rolloutContext(env,event,auth){
   event.sender?.id===owner&&event.comment?.user?.id===owner&&
   event.issue?.number===1&&event.issue.state==='closed'&&
   event.issue.pull_request?.url==='https://api.github.com/repos/'+control+'/pulls/1'&&
-  event.comment.body==='/rollout fbmn invitation '+env.GITHUB_SHA&&
-  auth?.instance==='fbmn-control'&&auth.operation==='invitation-rollout'&&
+  event.comment.body===(controlOnly?'/rollout fbmn control ':'/rollout fbmn invitation ')+env.GITHUB_SHA&&
+  auth?.instance==='fbmn-control'&&auth.operation===(controlOnly?'control-rollout':'invitation-rollout')&&
   auth.sourceSha===env.GITHUB_SHA&&auth.serviceId==='cps_rzkrr02qigc09kqiezhjf5lz'&&
   auth.productionAuthorized===false,'rollout_context');
- return {orderSha,controlSha:env.GITHUB_SHA,pr:42};
+ return controlOnly?{controlSha:env.GITHUB_SHA,controlOnly:true}:{orderSha,controlSha:env.GITHUB_SHA,pr:42};
 }
 export function reviewedMerge(pull,source,id,runs,workflows){
  need(pull?.merged===true&&pull.state==='closed'&&pull.merge_commit_sha===source&&
@@ -39,16 +40,18 @@ export async function verifyRollout(env,event,auth,request=fetch){
  need(typeof gt==='string'&&gt.length>=20,'rollout_credential');
  const orderEnv={...env,GITHUB_REPOSITORY:order,GITHUB_REPOSITORY_ID:'1487165614',GITHUB_SHA:orderSha,GH_TOKEN:gt};
  await verifyMainCi(env,'fbmn-control',request);
- await verifyMainCi(orderEnv,'fbmn-order',request);
+ if(!proof.controlOnly)await verifyMainCi(orderEnv,'fbmn-order',request);
  async function get(repo,path,token){
   const response=await request('https://api.github.com/repos/'+repo+path,{method:'GET',redirect:'error',
    signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json'}});
   need(response.ok,'rollout_github');return response.json();
  }
- const op=await get(order,'/pulls/42',gt);
- need(op.number===42&&sha(op.head?.sha),'rollout_merge');
- reviewedMerge(op,orderSha,1487165614,await get(order,'/actions/runs?head_sha='+op.head.sha+'&event=pull_request&per_page=100',gt),
-  [['FBMN CI','.github/workflows/ci.yml']]);
+ if(!proof.controlOnly){
+  const op=await get(order,'/pulls/42',gt);
+  need(op.number===42&&sha(op.head?.sha),'rollout_merge');
+  reviewedMerge(op,orderSha,1487165614,await get(order,'/actions/runs?head_sha='+op.head.sha+'&event=pull_request&per_page=100',gt),
+   [['FBMN CI','.github/workflows/ci.yml']]);
+ }
  const commits=await get(control,'/commits/'+env.GITHUB_SHA+'/pulls?per_page=100',env.GH_TOKEN);
  need(Array.isArray(commits),'rollout_merge');
  const merged=commits.filter(p=>p.merge_commit_sha===env.GITHUB_SHA&&p.merged_at&&p.base?.ref==='main');
@@ -67,6 +70,6 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const auth=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-first-schema-policy.json'),'utf8'));
   const proof=await verifyRollout(env,event,auth);
   writeFileSync(join(env.RUNNER_TEMP,'fbmn-order-upgrade-preflight.json'),JSON.stringify(proof));
-  console.log('FBMN invitation exact reviewed Control and Order main verified');
+  console.log(proof.controlOnly?'FBMN compatible exact reviewed Control main verified':'FBMN invitation exact reviewed Control and Order main verified');
  }catch{console.error('FBMN invitation rollout preflight refused');process.exitCode=1;}
 }

@@ -116,7 +116,16 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     assert.equal((await invite(aa,"wrong-owner")).invite,null);
     assert.equal((await invite(bb,existing.id)).invite,null);
     await assert.rejects(call(bb,"customer-invite",{ownerId:own.id},aa.secret),expect(401));
-    now+=90001;assert.equal((await invite(aa,own.id)).invite,null);now-=90001;
+    const activeInvite=(await invite(aa,own.id)).invite;
+    for(const elapsed of [90001,24*3600000]){
+      now+=elapsed;
+      assert.equal((await registry.detail(aa.id)).connection,"OFFLINE");
+      assert.deepEqual((await invite(aa,own.id)).invite,activeInvite);
+      assert.equal((await resolve(a.route.code)).route.code,a.route.code);
+      assert.equal((await invite(aa,"wrong-owner")).invite,null);
+      assert.equal((await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}})).state,"ACTIVE");
+      now-=elapsed;
+    }
     const publicRoute=(await resolve(a.route.code)).route;
     assert.equal(publicRoute.instanceId,aa.id);assert.equal(publicRoute.authIssuer,inventory(aa.id).neonAuthUrl);
     assert.deepEqual(Object.keys(publicRoute).sort(),["status","instanceId","code","name","apiOrigin","authOrigin","authIssuer","imageOrigin","logoKey","revision","expiresAt","protocolVersion","apiVersion"].sort());
@@ -159,8 +168,16 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     assert.equal((await post(internal,"/admin/v1/list",{query:"",offset:0,filter:"WRONG"},"fresh.signed")).status,400);
     const paused=await post(internal,"/admin/v1/list",{query:"",offset:0,filter:"PAUSED"},"fresh.signed");
     assert.equal(paused.status,200);assert.equal((await paused.json()).total,1);
+    // Verify the real HTTP routes with stale heartbeat, not a shifted
+    // clock that would violate the independent Resolver expiry check.
+    const lastHeartbeat=(await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat;
+    await db.instance.update({where:{id:aa.id},data:{lastHeartbeat:new Date(now-90001)}});
+    assert.equal((await registry.detail(aa.id)).connection,"OFFLINE");
     const response=await post(publicOrigin,"/api/v1/resolve",{code:a.route.code,protocolVersion:1});assert.equal(response.status,200);
     assert.equal((await response.json()).route.instanceId,aa.id);
+    const offlineInvite=await post(internal,"/v1/connector/customer-invite",envelope(aa,{ownerId:own.id}),aa.secret);
+    assert.equal(offlineInvite.status,200);assert.deepEqual((await offlineInvite.json()).invite,activeInvite);
+    await db.instance.update({where:{id:aa.id},data:{lastHeartbeat}});
     assert.equal((await post(publicOrigin,"/admin/v1/list",{query:"",offset:0})).status,404);
     const adopt={instanceId:bb.id,ownerId:existing.id,email:existing.email,active:false,verificationRef:"late-attestation"};
     assert.equal((await post(internal,"/admin/v1/attest-initial-owner",adopt,"stale.signed")).status,403);
