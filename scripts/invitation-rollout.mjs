@@ -11,7 +11,10 @@ import {randomBytes} from 'node:crypto';
 import {verifyRollout,orderSha} from './invitation-rollout-preflight.mjs';
 import {pinFor,verifyProject,verifyBranch} from './prisma-service-prepare.mjs';
 import {cliResult,rows,workspace,platformCliPath} from './prisma-inventory.mjs';
-import {validatePlan} from './first-schema-core.mjs';
+import {validatePlan,previousOrderPricePlan} from './first-schema-core.mjs';
+import {ensureCatalogUnitPriceSchema} from './catalog-unit-price-schema.mjs';
+import {provider as catalogProvider} from './order-catalog-import.mjs';
+import {createRequire} from 'node:module';
 import {verifyLiveApiService} from './production-api-service.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
 import {verifyRoleReceipt,roles,probe as controlProbe,requestStatus} from './control-activate.mjs';
@@ -217,7 +220,9 @@ async function main(env){
  for(const name of names){
   const t=specs[name];t.appPath=join(t.dir,'fbmn-production-api');
   const plan=validatePlan(JSON.parse(readFileSync(join(t.dir,'fbmn-first-schema-plan.json'),'utf8')));
-  need(plan.instance===name&&plan.sourceSha===t.source&&plan.sha256===t.schema,'rollout_schema_or_artifact');
+  const priceUpgrade=orderOnly&&name==='fbmn-order'&&plan.receipts.length===14&&previousOrderPricePlan(plan).sha256===t.schema;
+  need(plan.instance===name&&plan.sourceSha===t.source&&(plan.sha256===t.schema||priceUpgrade),'rollout_schema_or_artifact');
+  t.pricePlan=priceUpgrade?plan:null;
  }
  if(!controlOnly){
   const profile=JSON.parse(readFileSync(join(specs['fbmn-order'].appPath,'dist/instance.public.json'),'utf8'));
@@ -384,6 +389,15 @@ async function main(env){
   need(await verifyMissingResolver(roles['fbmn-resolver'].origin,requestStatus,sleep,
    result=>console.log('FBMN Resolver negative probe '+JSON.stringify(result))),'rollout_resolver');
   if(!controlOnly){
+   const t=specs['fbmn-order'];
+   if(t.pricePlan){
+    await recheck();await current('fbmn-order');
+    const token=env.FBMN_TURSO_PLATFORM_TOKEN;
+    need(typeof token==='string'&&token.length>=16&&token===token.trim(),'rollout_schema_credential');
+    const connect=createRequire(join(root,'fbmn-production-api','package.json'))('@libsql/client').createClient;
+    await ensureCatalogUnitPriceSchema(t.pricePlan,{provider:await catalogProvider(token),connect,runId:env.GITHUB_RUN_ID,
+     recheck:async()=>{await recheck();await current('fbmn-order');}});
+   }
    await advance('fbmn-order');
    const synced=await firstTick();
    need(synced,'rollout_first_cycle');

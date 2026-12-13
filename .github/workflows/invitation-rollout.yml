@@ -73,11 +73,12 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/invitation-order"
           node --input-type=module -e 'import{fetchVerifiedApiArchive}from"./scripts/fetch-first-schema-ci.mjs";await fetchVerifiedApiArchive({...process.env,RUNNER_TEMP:process.env.RUNNER_TEMP+"/invitation-order",GITHUB_REPOSITORY:"milktea-cus/FBMN-Order",GITHUB_REPOSITORY_ID:"1487165614",GITHUB_SHA:process.env.FBMN_ORDER_UPGRADE_SHA},"fbmn-order")'
-      - name: Update only selected existing production services without re-pairing or schema changes
+      - name: Update selected production service (backup and apply only reviewed catalog price column if required)
         env:
           GH_TOKEN: ${{ github.token }}
           FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
           FBMN_PRISMA_PROVISION_TOKEN: ${{ secrets.FBMN_PRISMA_PROVISION_TOKEN }}
+          FBMN_TURSO_PLATFORM_TOKEN: ${{ startsWith(github.event.comment.body, '/rollout fbmn order ') && secrets.FBMN_TURSO_PLATFORM_TOKEN || '' }}
           FBMN_RESOLVER_LOOKUP_KEY: ${{ secrets.FBMN_RESOLVER_LOOKUP_KEY }}
           FBMN_FIRST_NPP_RELAY_TOKEN: ${{ steps.preflight.outputs.order_sha != '' && secrets.FBMN_FIRST_NPP_RELAY_TOKEN || '' }}
           FBMN_ORDER_CONTROL_WRAP_KEY: ${{ steps.preflight.outputs.order_sha != '' && secrets.FBMN_ORDER_CONTROL_WRAP_KEY || '' }}

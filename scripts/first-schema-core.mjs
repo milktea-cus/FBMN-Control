@@ -12,13 +12,33 @@ export const targets=Object.freeze({
  'fbmn-control':'libsql://fbmn-control-milktea.aws-ap-southeast-1.turso.io',
  'fbmn-order':'libsql://fbmn-order-milktea.aws-ap-southeast-1.turso.io',
 });
+// A single reviewed, additive Order catalog-price setting. Keep all original
+// schema pins intact; a 14-receipt plan must reduce exactly to the old plan.
+export const orderPriceMigration=Object.freeze({migration:'20261213000000_catalog_unit_price',sha256:'1788626684b1e38f0425d4de5660dc0a4dc26106685ad358ef7c8289eafccc11'});
+export const orderPriceSql="ALTER TABLE \"products\" ADD COLUMN \"showUnitPrice\" BOOLEAN NOT NULL DEFAULT true;";
+export const legacyOrderSchema='33ee840fd3b00a0f568d51b8921e4161d11969c0fdb630295eb560bacdc477fd';
+export function previousOrderPricePlan(plan){
+ if(plan?.instance!=='fbmn-order'||plan.receipts?.length!==14||!equal(plan.receipts[13],orderPriceMigration))throw fail();
+ const addition=', "showUnitPrice" BOOLEAN NOT NULL DEFAULT true';
+ let matched=0;
+ const schema=plan.schema.map(row=>{
+  if(row.type!=='table'||row.name!=='products')return row;
+  if(row.sql.split(addition).length!==2)throw fail();
+  matched++;
+  return {...row,sql:row.sql.replace(addition,'')};
+ });
+ const receipts=plan.receipts.slice(0,13),sha256=hash(JSON.stringify({schema,receipts}));
+ if(matched!==1||sha256!==legacyOrderSchema)throw fail();
+ return {...plan,schema,receipts,sha256};
+}
 export function validatePlan(plan){
  if(!plan||!Object.hasOwn(targets,plan.instance)||! /^[a-f0-9]{40}$/.test(plan.sourceSha??'')||
-  !Array.isArray(plan.schema)||!Array.isArray(plan.receipts)||plan.receipts.length!==(plan.instance==='fbmn-order'?13:1)||
+  !Array.isArray(plan.schema)||!Array.isArray(plan.receipts)||!(plan.instance==='fbmn-order'?[13,14]:[1]).includes(plan.receipts.length)||
   plan.sha256!==hash(JSON.stringify({schema:plan.schema,receipts:plan.receipts}))||
   plan.schema.some(x=>!['table','index','trigger'].includes(x.type)||typeof x.sql!=='string')||
   !plan.schema.some(x=>x.name==='fbmn_schema_receipts'&&x.type==='table'&&x.sql===receiptSql)||
   plan.receipts.some(x=>typeof x.migration!=='string'||! /^[a-f0-9]{64}$/.test(x.sha256)))throw fail();
+ if(plan.instance==='fbmn-order'&&plan.receipts.length===14)previousOrderPricePlan(plan);
  return plan;
 }
 export function runtimeConfig(env,plan){
