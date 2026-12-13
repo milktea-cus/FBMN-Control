@@ -27,7 +27,7 @@ jobs:
     needs: authorize
     concurrency:
       group: fbmn-first-schema
-      cancel-in-progress: false
+      queue: max
     environment: fbmn-instance-production
     permissions:
       contents: read
