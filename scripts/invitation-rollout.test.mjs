@@ -138,3 +138,18 @@ test('Resolver negative probe only retries transient statuses and still requires
  assert.equal(i,1);
  assert.equal(await verifyMissingResolver(base,async()=>({status:503}),async()=>{}),false);
 });
+
+// The existing rollout must never mutate the schema until the compatible
+// candidate is promoted, its receipt retained and live source verified.
+test('catalog schema migration runs only after compatible Order promotion',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const source=readFileSync(new URL('./invitation-rollout.mjs',import.meta.url),'utf8');
+ const start=source.indexOf("const t=specs['fbmn-order'];",source.indexOf("if(!orderOnly)await advance('fbmn-control')"));
+ assert.ok(start>0);
+ const phase=source.slice(start,source.indexOf('const synced=await firstTick()',start));
+ assert.ok(phase.indexOf("await advance('fbmn-order')")>=0);
+ assert.ok(phase.indexOf("await advance('fbmn-order')")<phase.indexOf("await ensureCatalogUnitPriceSchema"));
+ assert.ok(phase.includes('live===record.orderCandidate&&live!==t.previous'));
+ assert.ok(phase.includes('recheck:liveCandidate'));
+ assert.ok(phase.lastIndexOf('await liveCandidate()')>phase.indexOf('await ensureCatalogUnitPriceSchema'));
+});

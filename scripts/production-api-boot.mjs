@@ -10,13 +10,13 @@ const require=createRequire(import.meta.url);
 const plan=validatePlan(JSON.parse(readFileSync(new URL('./plan.json',import.meta.url),'utf8')));
 const {createDb}=require('./dist/src/db.js');
 const {commissioningServer}=require('./dist/src/commissioning.js');
-import {readonlyControlConfig,readonlyControlServer,verifyControlSchema} from './production-control-config.mjs';
 async function main(){
- const control=plan.instance==='fbmn-control'?readonlyControlConfig(process.env,plan):undefined;
+ const controlModule=plan.instance==='fbmn-control'?await import('./production-control-config.mjs'):null;
+ const control=controlModule?.readonlyControlConfig(process.env,plan);
  const config=control?.config??runtimeConfig(process.env,plan);
  const client=createClient(config);
  try{
-  if(control)await verifyControlSchema(client,plan);
+  if(control)await controlModule.verifyControlSchema(client,plan);
   else{
    const read=await client.transaction('read');
    try{
@@ -28,7 +28,7 @@ async function main(){
  const db=createDb(control?config.url:{port:8080,...config},config.authToken);
  try{
   const proof={status:'ready',instance:plan.instance,sourceSha:plan.sourceSha,schemaSha256:plan.sha256,businessEnabled:false,...(control?{authEnabled:true}:{})};
-  const {server,check}=control?readonlyControlServer(db,plan,control.admin,control.linkOrigin):commissioningServer(db,proof);
+  const {server,check}=control?controlModule.readonlyControlServer(db,plan,control.admin,control.linkOrigin):commissioningServer(db,proof);
   await check();
   server.once('error',()=>{void db.$disconnect().finally(()=>process.exit(1));});
   server.listen(8080,'0.0.0.0',()=>console.log('FBMN_PRODUCTION_API_READY '+JSON.stringify(proof)));
