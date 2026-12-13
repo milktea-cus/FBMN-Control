@@ -52,11 +52,13 @@ def main():
         rollout = (upgrade_sha == "9bc31257e4398b8cdc071c176c09fce94b43035f"
                    and preflight == {"orderSha": upgrade_sha, "controlSha": sha, "pr": 42}
                    and event["comment"]["body"] == "/rollout fbmn invitation " + sha)
+        compatible = (preflight == {"orderSha": upgrade_sha, "controlSha": sha, "orderOnly": True}
+                      and event["comment"]["body"] == "/rollout fbmn order " + sha + " " + upgrade_sha)
         incident = (preflight == {"orderSha": upgrade_sha, "controlSha": sha, "pr": 31}
                     and event["comment"]["body"] == "/upgrade fbmn order " + sha + " " + upgrade_sha)
         check(re.fullmatch("[a-f0-9]{40}", upgrade_sha) and upgrade_sha != pins["sourceSha"]
-              and (rollout or incident))
-        operation = "invitation-rollout" if rollout else "order-handoff"
+              and (compatible or rollout or incident))
+        operation = "order-rollout" if compatible else "invitation-rollout" if rollout else "order-handoff"
         pins["sourceSha"] = upgrade_sha
     check(subprocess.check_output(["git", "-C", str(order), "rev-parse", "HEAD"], text=True).strip() == pins["sourceSha"])
     sys.path.insert(0, str(order / "infra/instance"))
