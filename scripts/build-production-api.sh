@@ -3,6 +3,8 @@ set -euo pipefail
 app="$(realpath "$1")"
 plan="$(realpath "$2")"
 shared="$(cd "$(dirname "$0")" && pwd)"
+instance="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).instance' "$plan")"
+[[ "$instance" == "fbmn-control" || "$instance" == "fbmn-order" ]]
 out="$RUNNER_TEMP/fbmn-production-api"
 test ! -e "$out"
 mkdir -p "$out/dist"
@@ -15,7 +17,9 @@ npm --prefix "$out" ci --omit=dev --ignore-scripts --no-audit --no-fund
 mkdir -p "$out/node_modules/.prisma"
 cp -R "$app/node_modules/.prisma/client" "$out/node_modules/.prisma/"
 cp -R "$app/dist/src" "$out/dist/"
-cp "$shared/first-schema-core.mjs" "$shared/production-api-boot.mjs" "$shared/production-control-config.mjs" "$shared/production-control-business.mjs" "$shared/production-control-business-boot.mjs" "$out/"
+cp "$shared/first-schema-core.mjs" "$shared/production-api-boot.mjs" "$out/"
+if [[ "$instance" == "fbmn-control" ]]; then
+cp "$shared/production-control-config.mjs" "$shared/production-control-business.mjs" "$shared/production-control-business-boot.mjs" "$out/"
 # Separate entrypoints; index.js remains the auth-only commissioning artifact.
 # The resolver package can be deployed independently without the registry DB,
 # Prisma dependencies, admin identity or Firebase credentials.
@@ -35,6 +39,7 @@ for role in resolver relay; do
  grep -Fx 'FBMN_ROLE_CONFIGURATION_REFUSED' "$RUNNER_TEMP/fbmn-role-proof-smoke.log"
 done
 cp "$shared/control-activation-boot.mjs" "$out/"
+fi
 cp "$plan" "$out/plan.json"
 # Keep the generated client/WASM/runtime package files intact; Bun runs this
 # exact package directory. Do not bundle or copy environment files/databases.
@@ -45,6 +50,7 @@ if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/index.js" >"$RUNNER_TEMP/fb
  echo "Unconfigured production API unexpectedly ran"; exit 1
 fi
 grep -Fx 'FBMN_PRODUCTION_API_REFUSED' "$RUNNER_TEMP/fbmn-api-smoke.log"
+if [[ "$instance" == "fbmn-control" ]]; then
 # These entrypoints must refuse incomplete or cross-role configuration.
 for entry in production-control-business-boot.mjs resolver/index.mjs relay/index.mjs; do
  if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/$entry" >"$RUNNER_TEMP/fbmn-business-smoke.log" 2>&1; then
@@ -52,12 +58,14 @@ for entry in production-control-business-boot.mjs resolver/index.mjs relay/index
  fi
  grep -Ex 'FBMN_CONTROL_BUSINESS_REFUSED|FBMN_RESOLVER_REFUSED|FBMN_RELAY_REFUSED' "$RUNNER_TEMP/fbmn-business-smoke.log"
 done
+fi
 # Exercise precisely the shipped generated client and HTTP adapter with a
 # temporary LOCAL database. This test file is not part of the deploy artifact.
 cp "$shared/production-api-smoke.mjs" "$out/.smoke.mjs"
 bun "$out/.smoke.mjs"
 rm "$out/.smoke.mjs"
 
+if [[ "$instance" == "fbmn-control" ]]; then
 cp "$shared/production-business-smoke.mjs" "$out/.business-smoke.mjs"
 bun "$out/.business-smoke.mjs"
 rm "$out/.business-smoke.mjs"
@@ -70,3 +78,4 @@ cp "$shared/production-relay-smoke.mjs" "$relaycheck/.smoke.mjs"
 bun "$relaycheck/.smoke.mjs"
 rm -rf "$relaycheck"
 trap - EXIT
+fi

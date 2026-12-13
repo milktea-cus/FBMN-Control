@@ -390,15 +390,24 @@ async function main(env){
    result=>console.log('FBMN Resolver negative probe '+JSON.stringify(result))),'rollout_resolver');
   if(!controlOnly){
    const t=specs['fbmn-order'];
-   if(t.pricePlan){
-    await recheck();await current('fbmn-order');
-    const token=env.FBMN_TURSO_PLATFORM_TOKEN;
-    need(typeof token==='string'&&token.length>=16&&token===token.trim(),'rollout_schema_credential');
-    const connect=createRequire(join(root,'fbmn-production-api','package.json'))('@libsql/client').createClient;
-    await ensureCatalogUnitPriceSchema(t.pricePlan,{provider:await catalogProvider(token),connect,runId:env.GITHUB_RUN_ID,
-     recheck:async()=>{await recheck();await current('fbmn-order');}});
-   }
+   // The tested 14-receipt runtime reads either exact schema. Promote it
+   // while the old schema is still intact; an interrupted migration then
+   // leaves a restartable live version. Never restore a stale full DB copy.
+   const token=env.FBMN_TURSO_PLATFORM_TOKEN;
+   if(t.pricePlan)need(typeof token==='string'&&token.length>=16&&token===token.trim(),'rollout_schema_credential');
    await advance('fbmn-order');
+   if(t.pricePlan){
+    const liveCandidate=async()=>{
+     await recheck();
+     const live=await current('fbmn-order');
+     need(live===record.orderCandidate&&live!==t.previous,'rollout_price_live');
+     await probe('fbmn-order',t.origin,live,t.source,true);
+    };
+    await liveCandidate();
+    const connect=createRequire(join(root,'fbmn-production-api','package.json'))('@libsql/client').createClient;
+    await ensureCatalogUnitPriceSchema(t.pricePlan,{provider:await catalogProvider(token),connect,runId:env.GITHUB_RUN_ID,recheck:liveCandidate});
+    await liveCandidate();
+   }
    const synced=await firstTick();
    need(synced,'rollout_first_cycle');
    if(orderOnly){

@@ -1,6 +1,8 @@
 // Add exactly one presentation flag. No price, SKU, pack, order or customer
 // rows are rewritten. Use the established owner-only serialized rollout,
-// scoped DB tokens and verified provider recovery copy.
+// scoped DB tokens and verified provider recovery copy. The compatible
+// runtime is already live. Recovery retries this additive DDL on the live DB;
+// the backup is for disaster recovery, never an automatic database rollback.
 import {isDeepStrictEqual as equal} from 'node:util';
 import {schemaQuery,canonical,validatePlan,previousOrderPricePlan,orderPriceMigration,orderPriceSql,targets} from './first-schema-core.mjs';
 const need=(value,code='rollout_price_schema')=>{if(!value)throw Error(code);};
