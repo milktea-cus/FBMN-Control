@@ -75,6 +75,61 @@ export function orderReceipt(raw,source){
  return {schemaVersion:1,sourceSha:source,previousSourceSha:raw?.sourceSha??initialRollout.orderSha,
   previousVersion:raw?.orderCandidate??initialRollout.orderCandidate,orderCandidate:null,completed:false};
 }
+// One reviewed incident, not a generic adopt-unknown-deployment command.
+// Run 49079882618 received this exact candidate from the deploy SDK and
+// stopped on receipt mismatch before promotion. The live proof and all
+// protected predecessor checks still have to succeed on recovery.
+const receiptIncident=Object.freeze({
+ runId:49079882618,controlSha:'8b9835d1098172356164be9dd843e369b4014a0d',
+ sourceSha:'8e18c3a7f54e94e3719272e319b5491178cc6870',
+ candidate:'cpv_w62yba79ow1r300x2ohn8hie'
+});
+export function knownReceiptRecovery(raw,source){
+ if(source!==receiptIncident.sourceSha)return null;
+ const expected=orderReceipt({...orderReceipt(null,source),orderCandidate:receiptIncident.candidate},source);
+ const {completed:_,...legacy}=expected;
+ if(raw===null||equal(raw,legacy))return expected;
+ // A valid current receipt is handled normally. Never reinterpret a
+ // different candidate, a completed receipt or unknown fields as this incident.
+ return null;
+}
+export function verifyReceiptIncidentRun(run){
+ need(run?.id===receiptIncident.runId&&run.path==='.github/workflows/invitation-rollout.yml'&&
+  run.head_sha===receiptIncident.controlSha&&run.event==='issue_comment'&&run.status==='completed'&&
+  run.conclusion==='failure'&&run.run_attempt===1&&run.head_branch==='main'&&
+  run.actor?.id===301684921&&run.repository?.id===1489891113,'rollout_recovery_run');
+}
+function receiptSummary(raw,expected){
+ if(raw===null)return {present:false};
+ const obj=raw&&typeof raw==='object'&&!Array.isArray(raw);
+ // Do not print unknown values or keys from protected variables.
+ return {present:true,object:!!obj,fieldCount:obj?Object.keys(raw).length:0,
+  sourceMatches:obj&&raw.sourceSha===expected.sourceSha,
+  predecessorMatches:obj&&raw.previousSourceSha===expected.previousSourceSha&&raw.previousVersion===expected.previousVersion,
+  candidateMatches:obj&&raw.orderCandidate===expected.orderCandidate,
+  completion:obj&&typeof raw.completed==='boolean'?raw.completed:null,
+  exact:equal(raw,expected)};
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+export async function readReceiptAfterWrite(read,before,next,pause=sleep){
+ for(let i=0;i<3;i++){
+  const after=await read();
+  if(equal(after,next)||!equal(after,before)||i===2)return after;
+  await pause(1500);
+ }
+}
+export async function verifyMissingResolver(base,request=requestStatus,pause=sleep,emit=()=>{}){
+ const body={code:'NO-'+randomBytes(12).toString('hex').toUpperCase(),protocolVersion:1};
+ for(let i=1;i<=3;i++){
+  let status=0;
+  try{status=(await request(base,'/api/v1/resolve',{body})).status;}catch{}
+  emit({attempt:i,status});
+  if(status===404)return true;
+  if(![0,429,500,502,503,504].includes(status))return false;
+  if(i<3)await pause(2000);
+ }
+ return false;
+}
 export function checkHistory(history,live,serviceId,previous,candidate){
  need(Array.isArray(history)&&history.length<=1000&&history.every(v=>v&&version(v.id)&&
   (v.serviceId===undefined||v.serviceId===serviceId)&&typeof v.status==='string')&&
@@ -113,6 +168,7 @@ async function main(env){
    headers:{Authorization:'Bearer '+gt,Accept:'application/vnd.github+json',...(value?{'Content-Type':'application/json'}:{})},
    ...(value?{body:JSON.stringify({name,value:JSON.stringify(value)})}:{})});
   if(method==='GET'&&r.status===404){await r.body?.cancel();return null;}
+  if(method!=='GET')console.log('FBMN rollout receipt write '+JSON.stringify({method,status:r.status}));
   need(r.ok,'rollout_receipt_http');
   if(method!=='GET'){await r.body?.cancel();return null;}
   const x=await r.json();need(x.name===name,'rollout_receipt');return JSON.parse(x.value);
@@ -129,7 +185,17 @@ async function main(env){
  }
  await predecessors();
  const parseReceipt=orderOnly?orderReceipt:controlOnly?controlReceipt:receipt;
- let raw=await variable(activeReceiptName),record=parseReceipt(raw,targetSource);
+ let raw=await variable(activeReceiptName);
+ const recovery=orderOnly?knownReceiptRecovery(raw,targetSource):null;
+ // The incident path may normalize only the exact missing/legacy receipt.
+ // Before trusting the pinned candidate, verify the original failed owner run.
+ if(recovery){
+  const failed=await fetch('https://api.github.com/repos/milktea-cus/FBMN-Control/actions/runs/'+receiptIncident.runId,
+   {method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+env.GH_TOKEN,Accept:'application/vnd.github+json'}});
+  need(failed.ok,'rollout_recovery_run');verifyReceiptIncidentRun(await failed.json());
+  console.log('FBMN Order receipt incident '+JSON.stringify(receiptSummary(raw,recovery)));
+ }
+ let record=recovery??parseReceipt(raw,targetSource);
  if(controlOnly||orderOnly){
   const repo=orderOnly?'milktea-cus/FBMN-Order':'milktea-cus/FBMN-Control';
   const token=orderOnly?gt:env.GH_TOKEN;
@@ -186,7 +252,9 @@ async function main(env){
   }
   async function checkReceipt(){
    await predecessors();
-   need(equal(await variable(activeReceiptName),raw),'rollout_receipt_changed');
+   const observed=await variable(activeReceiptName);
+   if(orderOnly&&!equal(observed,raw))console.log('FBMN Order unexpected receipt '+JSON.stringify(receiptSummary(observed,record)));
+   need(equal(observed,raw),'rollout_receipt_changed');
   }
   async function current(name,override=record){
    const t=specs[name],id=t.service.id;
@@ -232,6 +300,24 @@ async function main(env){
   async function advance(name){
    const t=specs[name],id=t.service.id;
    let live=await current(name),candidate=record[t.field];
+   if(orderOnly&&recovery&&!equal(raw,recovery)){
+    // The failed run never promoted. Require the exact previous live source,
+    // candidate ownership, history and new candidate readiness before repair.
+    // Do not stop, create or promote anything on an ambiguous receipt.
+    need(live===t.previous&&candidate===receiptIncident.candidate,'rollout_recovery_live');
+    const detail=await sdk.showDeployment({deploymentId:candidate});
+    need(detail.isOk()&&detail.value.id===candidate&&detail.value.serviceId===id&&detail.value.status!=='stopped','rollout_recovery_candidate');
+    const history=await sdk.listDeployments({appId:id});
+    need(history.isOk()&&history.value.some(v=>v.id===candidate&&v.status!=='stopped'),'rollout_recovery_candidate');
+    await probe(name,candidateOrigin(detail.value.previewDomain,t.origin),candidate,t.source,true);
+    await recheck();need(await current(name)===t.previous,'rollout_recovery_live');
+    await checkReceipt();
+    try{await variable(activeReceiptName,raw===null?'POST':'PATCH',recovery);}catch{}
+    const observed=await readReceiptAfterWrite(()=>variable(activeReceiptName),raw,recovery);
+    console.log('FBMN Order receipt recovery readback '+JSON.stringify(receiptSummary(observed,recovery)));
+    need(equal(observed,recovery),'rollout_receipt_write');
+    raw=observed;record=recovery;
+   }
    if(live===t.previous){
     if(!candidate){
      await recheck();need(await current(name)===t.previous,'rollout_predecessor');
@@ -267,7 +353,8 @@ async function main(env){
      console.log('FBMN invitation '+name+' exact candidate '+candidate);
      await checkReceipt();
      try{await variable(activeReceiptName,raw===null?'POST':'PATCH',next);}catch{}
-     const observed=await variable(activeReceiptName);
+     const observed=await readReceiptAfterWrite(()=>variable(activeReceiptName),raw,next);
+     if(orderOnly)console.log('FBMN Order candidate receipt readback '+JSON.stringify(receiptSummary(observed,next)));
      if(!equal(observed,next)){
       // If absence is confirmed, stop only the exact SDK-returned candidate.
       // Otherwise never adopt or stop an ambiguous version.
@@ -294,8 +381,8 @@ async function main(env){
    console.log('FBMN invitation '+name+' live '+JSON.stringify({sourceSha:t.source,version:live,serviceId:id}));
   }
   if(!orderOnly)await advance('fbmn-control');
-  const missing=await requestStatus(roles['fbmn-resolver'].origin,'/api/v1/resolve',{body:{code:'NO-'+randomBytes(12).toString('hex').toUpperCase(),protocolVersion:1}});
-  need(missing.status===404,'rollout_resolver');
+  need(await verifyMissingResolver(roles['fbmn-resolver'].origin,requestStatus,sleep,
+   result=>console.log('FBMN Resolver negative probe '+JSON.stringify(result))),'rollout_resolver');
   if(!controlOnly){
    await advance('fbmn-order');
    const synced=await firstTick();
@@ -309,7 +396,8 @@ async function main(env){
      const completed=parseReceipt({...record,completed:true},targetSource);
      await checkReceipt();
      try{await variable(activeReceiptName,'PATCH',completed);}catch{}
-     const observed=await variable(activeReceiptName);
+     const observed=await readReceiptAfterWrite(()=>variable(activeReceiptName),raw,completed);
+     console.log('FBMN Order completed receipt readback '+JSON.stringify(receiptSummary(observed,completed)));
      need(equal(observed,completed),'rollout_receipt_write');
      raw=observed;record=completed;
     }
