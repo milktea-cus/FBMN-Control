@@ -38,7 +38,15 @@ export async function ensureSettings(values,{names,store,recheck,emit=()=>{}}){
  for(const name of Object.keys(fields)){
   await recheck();
   if((await names()).has(name)){emit({name,status:'already-present'});continue;}
+  // Revalidate the protected destination and both main revisions after
+  // reading the inventory; re-read immediately before the configuration
+  // operation. GitHub's create-or-update API has no atomic create-only
+  // precondition. Do not edit these settings or merge either main during
+  // this one-time owner-authorized handoff.
+  await recheck();
+  if((await names()).has(name)){emit({name,status:'already-present'});continue;}
   await store(name,values[name]);
+  await recheck();
   need((await names()).has(name),'destination_readback_failed');
   emit({name,status:'configured'});
  }

@@ -20,3 +20,17 @@ test('refuse changed protected destination before setting anything',()=>{
  assert.throws(()=>verifyDestination(repo,env,{...rules,branch_policies:[{name:'*'}]},policy),/order_environment/);
  assert.throws(()=>verifyDestination(repo,env,rules,{...policy,environmentId:10}),/order_protected_target/);
 });
+
+test('handoff stops when authorization changes before the first configuration operation',async()=>{
+ const v=values();let checks=0,writes=0;
+ await assert.rejects(()=>ensureSettings(v,{names:async()=>new Set(),recheck:async()=>{if(++checks===2)throw Error('main_advanced');},store:async()=>{writes++;}}),/main_advanced/);
+ assert.equal(writes,0);
+});
+test('handoff preserves an entry observed on final inventory and stops on changed authorization after a write',async()=>{
+ const v=values(),present=new Set(Object.keys(v).slice(1));let reads=0,writes=0;
+ await ensureSettings(v,{names:async()=>{if(++reads===2)present.add('FBMN_ORDER_CONTROL_WRAP_KEY');return present;},recheck:async()=>{},store:async()=>{writes++;}});
+ assert.equal(writes,0);
+ let checks=0;
+ await assert.rejects(()=>ensureSettings(v,{names:async()=>new Set(),recheck:async()=>{if(++checks===3)throw Error('main_advanced');},store:async()=>{writes++;}}),/main_advanced/);
+ assert.equal(writes,1);
+});
