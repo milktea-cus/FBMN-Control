@@ -82,6 +82,11 @@ globalThis.fetch=async()=>{throw Error('NONLOCAL_FETCH_FORBIDDEN');};
   await new Promise(r=>setTimeout(r,100));
  }
  assert.ok(ready,'Real Order entrypoint did not bind HTTP. stdout='+stdout+' stderr='+stderr+' exit='+child.exitCode);
+ // HTTP readiness and the child's stdout pipe are delivered independently.
+ // Require the real recovery marker too, without racing the final log flush.
+ while(!stdout.includes('FBMN_ORDER_RECOVERY_READY')&&Date.now()<until&&child.exitCode===null){
+  await new Promise(r=>setTimeout(r,50));
+ }
  assert.match(stdout,/FBMN_ORDER_BOOT_STARTED/);
  assert.match(stdout,/FBMN_ORDER_CONFIGURATION_VERIFIED/);
  assert.match(stdout,/FBMN_ORDER_LAUNCH_PORT_NORMALIZED/);
