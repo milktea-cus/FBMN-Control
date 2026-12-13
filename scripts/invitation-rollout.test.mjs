@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {rolloutContext,reviewedMerge,orderSha} from './invitation-rollout-preflight.mjs';
-import {receipt,controlReceipt,orderReceipt,checkHistory} from './invitation-rollout.mjs';
+import {receipt,controlReceipt,orderReceipt,checkHistory,knownReceiptRecovery,verifyReceiptIncidentRun,readReceiptAfterWrite,verifyMissingResolver} from './invitation-rollout.mjs';
 import {verifyOrderReadiness} from './order-handoff-probe.mjs';
 const sha='a'.repeat(40),owner=301684921,repo='milktea-cus/FBMN-Control';
 test('exact invitation rollout command, canonical owner, current source and independent policy proof',()=>{
@@ -98,4 +98,43 @@ test('active business update requires normal unauthenticated response, not pause
  };
  assert.equal((await verifyOrderReadiness({base,mode:'business',key,expectedRevision:sha,expectedAccess:'running'},{request,pause:async()=>{}})).kind,'ready');
  assert.notEqual((await verifyOrderReadiness({base,mode:'business',key,expectedRevision:sha},{request,pause:async()=>{}})).kind,'ready');
+});
+
+test('receipt recovery is pinned to the exact previously created Order candidate and failed owner run',()=>{
+ const source='8e18c3a7f54e94e3719272e319b5491178cc6870';
+ const candidate='cpv_w62yba79ow1r300x2ohn8hie';
+ const expected={...orderReceipt(null,source),orderCandidate:candidate};
+ assert.deepEqual(knownReceiptRecovery(null,source),expected);
+ const {completed:_,...legacy}=expected;
+ assert.deepEqual(knownReceiptRecovery(legacy,source),expected);
+ for(const raw of [expected,{...expected,completed:true},{...legacy,orderCandidate:'cpv_other'},{...legacy,extra:true},{...legacy,previousVersion:'cpv_other'}])
+  assert.equal(knownReceiptRecovery(raw,source),null);
+ assert.equal(knownReceiptRecovery(null,sha),null);
+ assert.throws(()=>orderReceipt(legacy,source));
+ const run={id:49079882618,path:'.github/workflows/invitation-rollout.yml',head_sha:'8b9835d1098172356164be9dd843e369b4014a0d',
+  event:'issue_comment',status:'completed',conclusion:'failure',run_attempt:1,head_branch:'main',actor:{id:owner},repository:{id:1489891113}};
+ assert.doesNotThrow(()=>verifyReceiptIncidentRun(run));
+ for(const patch of [{id:1},{conclusion:'success'},{actor:{id:2}},{head_sha:sha},{run_attempt:2}])
+  assert.throws(()=>verifyReceiptIncidentRun({...run,...patch}));
+});
+test('receipt readback only waits for unchanged predecessor and never masks other records',async()=>{
+ const before=null,next={candidate:'cpv_new'},other={candidate:'cpv_other'};
+ let i=0;
+ assert.deepEqual(await readReceiptAfterWrite(async()=>[++i===1?before:next][0],before,next,async()=>{}),next);
+ i=0;
+ assert.deepEqual(await readReceiptAfterWrite(async()=>{i++;return other;},before,next,async()=>{}),other);
+ assert.equal(i,1);
+ i=0;
+ assert.equal(await readReceiptAfterWrite(async()=>{i++;return before;},before,next,async()=>{}),before);
+ assert.equal(i,3);
+});
+test('Resolver negative probe only retries transient statuses and still requires 404',async()=>{
+ const base='https://resolver.example.invalid',seen=[];let i=0;
+ const request=async(url,path,options)=>{assert.equal(url,base);assert.equal(path,'/api/v1/resolve');assert.equal(options.body.protocolVersion,1);return {status:[503,502,404][i++]};};
+ assert.equal(await verifyMissingResolver(base,request,async()=>{},x=>seen.push(x.status)),true);
+ assert.deepEqual(seen,[503,502,404]);
+ i=0;
+ assert.equal(await verifyMissingResolver(base,async()=>{i++;return {status:403};},async()=>{}),false);
+ assert.equal(i,1);
+ assert.equal(await verifyMissingResolver(base,async()=>({status:503}),async()=>{}),false);
 });
