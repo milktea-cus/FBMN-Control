@@ -67,6 +67,22 @@ class BootstrapPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_one_time_order_credentials_handoff_requires_exact_owner_and_closed_pr(self):
+        self.event["issue"] = {"number": 1, "state": "closed", "pull_request": {
+            "url": "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1"}}
+        command = "/handoff fbmn order credentials " + self.env["GITHUB_SHA"]
+        self.event["comment"]["body"] = command
+        proof = self.verify()
+        self.assertEqual(proof["operation"], "order-credential-handoff")
+        self.assertFalse(proof["productionAuthorized"])
+        self.event["comment"]["body"] = command + " extra"
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.event["comment"]["body"] = command
+        self.event["issue"]["number"] = 2
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_invitation_rollout_exact_closed_pr_main_owner(self):
         self.event["issue"] = {"number": 1, "state": "closed", "pull_request": {
             "url": "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1"}}

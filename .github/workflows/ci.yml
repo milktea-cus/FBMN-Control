@@ -31,6 +31,7 @@ jobs:
           npm run db:migrate:local
           npm test
           python3 scripts/test_first_schema_policy.py
+          node --test scripts/order-credential-handoff.test.mjs
           node --test infra/control-release/*.test.mjs
           python3 -m unittest discover -s mobile/scripts -p 'test_control_release.py'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
