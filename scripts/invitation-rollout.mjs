@@ -1,0 +1,232 @@
+// Compatible update of the two existing business services only.
+// Preserve the original activation and maintenance receipts, variables,
+// schema, paired connector, Owner, Resolver/Relay and scheduler.
+import {readFileSync,writeFileSync,copyFileSync,mkdtempSync,mkdirSync,rmSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {tmpdir} from 'node:os';
+import {spawnSync} from 'node:child_process';
+import {isDeepStrictEqual as equal} from 'node:util';
+import {pathToFileURL} from 'node:url';
+import {randomBytes} from 'node:crypto';
+import {verifyRollout,orderSha} from './invitation-rollout-preflight.mjs';
+import {pinFor,verifyProject,verifyBranch} from './prisma-service-prepare.mjs';
+import {cliResult,rows,workspace,platformCliPath} from './prisma-inventory.mjs';
+import {validatePlan} from './first-schema-core.mjs';
+import {verifyLiveApiService} from './production-api-service.mjs';
+import {stopOwnedVersion} from './first-schema-cleanup.mjs';
+import {verifyRoleReceipt,roles,probe as controlProbe,requestStatus} from './control-activate.mjs';
+import {verifyActivationReceipt} from './order-upgrade-receipt.mjs';
+import {probe as orderProbe,routeProbe,firstTick} from './order-upgrade.mjs';
+import {desiredVariables} from './order-handoff.mjs';
+import {makeHandoffProof,launcher,orderHttpPort} from './order-handoff-boot.mjs';
+const p=JSON.parse(readFileSync(new URL('./order-handoff-target.json',import.meta.url),'utf8'));
+const controlOld=Object.freeze({sourceSha:'7c19e07a3f63a00b6a804120257c7bee881d8ee9',recovery:'cpv_gyaweyx9q1a8kbf8aa6m8y7t',business:'cpv_isib2dmgolb7nda8kedbapb7'});
+const orderOld=Object.freeze({schemaVersion:1,sourceSha:'f1be936370c62f28830c6294912ee72e1ff35707',predecessor:'cpv_cdlekxuoe0i0bpivj0f5bp44',candidate:'cpv_br6ontwv28isqkru6im8aejv'});
+const controlSchema='f94d5551748476e3079d4f23815332000de680d32a759fb73430ebb034bdaa1b';
+const receiptName='FBMN_INVITATION_ROLLOUT_RECEIPT';
+const api='https://api.github.com/repos/milktea-cus/FBMN-Control/environments/fbmn-instance-production/variables';
+const need=(v,code)=>{if(!v)throw Error(code);};
+const version=v=>typeof v==='string'&&/^cpv_[a-z0-9]+$/.test(v);
+const sha=v=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
+const names=['fbmn-control','fbmn-order'];
+const oldIds=[controlOld.recovery,controlOld.business,orderOld.predecessor,orderOld.candidate,p.oldId,'cpv_t07avf9o7aurxg5xnyhmlq7d'];
+export function receipt(raw,controlSha){
+ need(sha(controlSha),'rollout_receipt');
+ if(raw===null)return {schemaVersion:1,controlSha,orderSha,controlCandidate:null,orderCandidate:null};
+ need(raw&&Object.keys(raw).sort().join(',')==='controlCandidate,controlSha,orderCandidate,orderSha,schemaVersion'&&
+  raw.schemaVersion===1&&raw.controlSha===controlSha&&raw.orderSha===orderSha&&
+  [raw.controlCandidate,raw.orderCandidate].every(v=>v===null||version(v)&&!oldIds.includes(v))&&
+  (!raw.orderCandidate||raw.controlCandidate&&raw.orderCandidate!==raw.controlCandidate),'rollout_receipt');
+ return raw;
+}
+export function checkHistory(history,live,serviceId,previous,candidate){
+ need(Array.isArray(history)&&history.length<=1000&&history.every(v=>v&&version(v.id)&&
+  (v.serviceId===undefined||v.serviceId===serviceId)&&typeof v.status==='string')&&
+  new Set(history.map(x=>x.id)).size===history.length,'rollout_history');
+ const known=[previous,candidate].filter(Boolean),active=history.filter(v=>v.status!=='stopped');
+ need(history.some(v=>v.id===previous)&&known.includes(live)&&active.some(v=>v.id===live)&&
+  active.every(v=>known.includes(v.id)),'rollout_history');
+}
+function candidateOrigin(value,stable){
+ need(typeof value==='string','rollout_candidate_origin');
+ const u=new URL(value.startsWith('https://')?value:'https://'+value);
+ need(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&u.pathname==='/'&&!u.search&&!u.hash&&
+  /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.prisma\.(?:build|app)$/.test(u.hostname)&&u.origin!==stable,'rollout_candidate_origin');
+ return u.origin;
+}
+async function main(env){
+ const event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
+ const auth=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-first-schema-policy.json'),'utf8'));
+ const preflight=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-upgrade-preflight.json'),'utf8'));
+ const proof=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-handoff-policy.json'),'utf8'));
+ const recheck=async()=>{const x=await verifyRollout(env,event,auth);need(equal(x,preflight)&&proof.orderSha===x.orderSha&&proof.controlSha===x.controlSha,'rollout_policy');};
+ await recheck();
+ const gt=env.FBMN_GITHUB_CONFIG_TOKEN,pt=env.FBMN_PRISMA_PROVISION_TOKEN,key=env.FBMN_RESOLVER_LOOKUP_KEY;
+ need(typeof pt==='string'&&pt.length>=20&&/^[A-Za-z0-9_-]{43}$/.test(key??''),'rollout_credential');
+ const keys={FBMN_ORDER_CONTROL_WRAP_KEY:env.FBMN_ORDER_CONTROL_WRAP_KEY,FBMN_ORDER_WEB_PUSH_EDGE_KEY:env.FBMN_ORDER_WEB_PUSH_EDGE_KEY,
+  FBMN_ORDER_WEB_PUSH_VAPID_JWK:env.FBMN_ORDER_WEB_PUSH_VAPID_JWK};
+ const wanted=desiredVariables(keys,env.FBMN_FIRST_NPP_RELAY_TOKEN);
+ async function variable(name,method='GET',value){
+  const path=method==='POST'?api:api+'/'+name;
+  const r=await fetch(path,{method,redirect:'error',signal:AbortSignal.timeout(20000),
+   headers:{Authorization:'Bearer '+gt,Accept:'application/vnd.github+json',...(value?{'Content-Type':'application/json'}:{})},
+   ...(value?{body:JSON.stringify({name,value:JSON.stringify(value)})}:{})});
+  if(method==='GET'&&r.status===404){await r.body?.cancel();return null;}
+  need(r.ok,'rollout_receipt_http');
+  if(method!=='GET'){await r.body?.cancel();return null;}
+  const x=await r.json();need(x.name===name,'rollout_receipt');return JSON.parse(x.value);
+ }
+ // Never change existing protected activation/maintenance records.
+ async function predecessors(){
+  need(equal(await variable('FBMN_CONTROL_ACTIVATION_RECEIPT'),controlOld),'rollout_control_predecessor');
+  verifyActivationReceipt(await variable('FBMN_ORDER_ACTIVATION_RECEIPT'));
+  need(equal(await variable('FBMN_ORDER_MAINTENANCE_RECEIPT'),orderOld),'rollout_order_predecessor');
+ }
+ await predecessors();
+ const cfg=verifyRoleReceipt(await variable('FBMN_PLATFORM_ROLES_RECEIPT'),key);
+ const root=join(env.RUNNER_TEMP,'invitation-control');
+ const specs={
+  'fbmn-control':{source:env.GITHUB_SHA,oldSource:controlOld.sourceSha,previous:controlOld.business,
+   field:'controlCandidate',origin:p.control,schema:controlSchema,dir:root,entry:'control-activation-boot.mjs'},
+  'fbmn-order':{source:orderSha,oldSource:orderOld.sourceSha,previous:orderOld.candidate,
+   field:'orderCandidate',origin:p.origin,schema:p.schema,dir:join(env.RUNNER_TEMP,'invitation-order'),entry:'index.js'}
+ };
+ for(const name of names){
+  const t=specs[name];t.appPath=join(t.dir,'fbmn-production-api');
+  const plan=validatePlan(JSON.parse(readFileSync(join(t.dir,'fbmn-first-schema-plan.json'),'utf8')));
+  need(plan.instance===name&&plan.sourceSha===t.source&&plan.sha256===t.schema,'rollout_schema_or_artifact');
+ }
+ const profile=JSON.parse(readFileSync(join(specs['fbmn-order'].appPath,'dist/instance.public.json'),'utf8'));
+ const checked=JSON.parse(readFileSync(join(env.GITHUB_WORKSPACE,'order/backend/instance.public.json'),'utf8'));
+ need(equal(profile,checked)&&profile.instanceId==='fbmn-order'&&profile.controlOrigin===p.control,'rollout_order_artifact');
+ const {ComputeClient,PreBuilt}=await import('@prisma/compute-sdk'),{createManagementApiClient}=await import('@prisma/management-api-sdk');
+ const sdk=new ComputeClient(createManagementApiClient({token:pt}));
+ async function app(id){const r=await sdk.showApp({appId:id});need(r.isOk(),'rollout_provider');return r.value;}
+ for(const [name,t] of Object.entries(roles)){
+  verifyLiveApiService(await app(t.serviceId),{id:t.serviceId,projectId:t.projectId,name,region:'ap-southeast-1'},{id:t.deploymentId,origin:t.origin});
+  need((await requestStatus(t.origin,'/health')).status===200,'rollout_role_health');
+ }
+ const temp=mkdtempSync(join(tmpdir(),'fbmn-invitation-rollout-'));
+ try{
+  mkdirSync(join(temp,'home'));
+  const child={PATH:env.PATH,HOME:join(temp,'home'),TMPDIR:temp,CI:'true',NO_COLOR:'1',
+   PRISMA_SERVICE_TOKEN:pt,PRISMA_WORKSPACE_ID:workspace};
+  const cli=platformCliPath(root),read=(args,phase)=>cliResult(spawnSync('bun',[cli,...args],
+   {cwd:temp,env:child,encoding:'utf8',timeout:90000,maxBuffer:4*1024*1024}),phase);
+  for(const name of names){
+   const t=specs[name],pin=pinFor(name);
+   t.project=verifyProject(read(['project','list','--json'],'projects'),name);
+   t.service={id:pin.serviceId,projectId:'proj_'+pin.id,name,region:'ap-southeast-1'};
+   verifyBranch(read(['branch','list','--project',t.project,'--json'],'branches'),name);
+   const variables=rows(read(['project','env','list','--project',t.project,'--role','production','--json'],'productionVariables'),'variables').map(v=>v.name??v.key);
+   const needed=name==='fbmn-control'?['DATABASE_URL','TURSO_AUTH_TOKEN','FBMN_CONTROL_SUPER_ADMINS_JSON','FBMN_RESOLVER_LOOKUP_KEY','FBMN_LINK_ORIGIN']:
+    ['DATABASE_URL','TURSO_AUTH_TOKEN','NEON_AUTH_BASE_URL','RESEND_API_KEY','FBMN_ADMIN_FCM_SERVICE_ACCOUNT',...Object.keys(wanted)];
+   const forbidden=name==='fbmn-control'?/^(TANDO_|FBMN_RELAY_|FBMN_CUSTOMER_RELAY_|FBMN_CUSTOMER_FCM_|FBMN_ADMIN_FCM_|FIREBASE_|GOOGLE_APPLICATION_CREDENTIALS$)/:
+    /^(TANDO_|FBMN_CUSTOMER_FCM_|FBMN_RELAY_|FIREBASE_|GOOGLE_APPLICATION_CREDENTIALS$)/;
+   need(new Set(variables).size===variables.length&&needed.every(k=>variables.includes(k))&&!variables.some(k=>forbidden.test(k)),'rollout_variables');
+  }
+  let raw=await variable(receiptName),record=receipt(raw,env.GITHUB_SHA);
+  async function checkReceipt(){
+   await predecessors();
+   need(equal(await variable(receiptName),raw),'rollout_receipt_changed');
+  }
+  async function current(name,override=record){
+   const t=specs[name],id=t.service.id;
+   await checkReceipt();
+   verifyBranch(read(['branch','list','--project',t.project,'--json'],'branches'),name);
+   const live=(await app(id)).latestDeploymentId;
+   verifyLiveApiService(await app(id),t.service,{id:live,origin:t.origin});
+   const services=rows(read(['service','list','--project',t.project,'--branch','main','--json'],'services'),'services');
+   need(services.length===1&&services[0].id===id&&services[0].name===name&&services[0].region==='ap-southeast-1'&&
+    services[0].liveVersionId===live&&[t.origin,t.origin+'/'].includes(services[0].liveUrl),'rollout_service');
+   const h=await sdk.listDeployments({appId:id});need(h.isOk(),'rollout_provider');
+   checkHistory(h.value,live,id,t.previous,override[t.field]);return live;
+  }
+  async function probe(name,base,id,source,feature){
+   if(name==='fbmn-control'){
+    await controlProbe(base,source,true,key);
+    if(feature){
+     const denied=await requestStatus(base,'/v1/connector/customer-invite',{body:{}});
+     need(denied.status===401,'rollout_control_invite');
+    }
+   }else{
+    orderProbe(base,id,source,keys.FBMN_ORDER_WEB_PUSH_EDGE_KEY,env,'running');
+    await routeProbe(base);
+    if(feature){
+     const r=await fetch(base+'/api/v1/admin/customer-invite',{method:'GET',redirect:'error',cache:'no-store',
+      signal:AbortSignal.timeout(8000),headers:{'X-Tando-Client':'android'}});
+     const ok=r.status===401;await r.body?.cancel().catch(()=>{});need(ok,'rollout_order_invite');
+    }
+   }
+  }
+  // Prove both exact predecessors (or previously retained successors) first.
+  for(const name of names){
+   const t=specs[name],live=await current(name);
+   await probe(name,t.origin,live,live===t.previous?t.oldSource:t.source,live!==t.previous);
+  }
+  async function advance(name){
+   const t=specs[name],id=t.service.id;
+   let live=await current(name),candidate=record[t.field];
+   if(live===t.previous){
+    if(!candidate){
+     await recheck();need(await current(name)===t.previous,'rollout_predecessor');
+     if(name==='fbmn-control'){
+      writeFileSync(join(t.appPath,'control-activation.json'),JSON.stringify({mode:'business',sourceSha:t.source,...cfg}),{mode:0o600});
+     }else{
+      copyFileSync(new URL('./order-handoff-boot.mjs',import.meta.url),join(t.appPath,'order-handoff-boot.mjs'));
+      writeFileSync(join(t.appPath,'order-handoff-proof.json'),JSON.stringify(makeHandoffProof('business',t.source,wanted)),{mode:0o600});
+      writeFileSync(join(t.appPath,'index.js'),launcher);
+      const smoke=spawnSync('bun',[join(t.appPath,'index.js')],{cwd:t.appPath,
+       env:{PATH:env.PATH,HOME:join(temp,'home')},encoding:'utf8',timeout:15000,maxBuffer:65536});
+      need(smoke.status===1&&smoke.stdout.includes('FBMN_ORDER_BOOT_STARTED')&&
+       smoke.stderr.includes('FBMN_ORDER_CONFIGURATION_REFUSED')&&!smoke.stdout.includes('FBMN_ORDER_CONFIGURATION_VERIFIED'),'rollout_order_smoke');
+     }
+     const deployed=await sdk.deploy({appId:id,strategy:new PreBuilt({appPath:t.appPath,entrypoint:t.entry}),
+      portMapping:{http:name==='fbmn-order'?orderHttpPort:8080},skipPromote:true,timeoutSeconds:180,signal:AbortSignal.timeout(240000)});
+     need(deployed.isOk(),'rollout_deploy_unknown');const d=deployed.value;candidate=d.deploymentId;
+     need(version(candidate)&&d.appId===id&&d.projectId.replace(/^proj_/,'')===t.service.projectId.replace(/^proj_/,'')&&
+      d.appName===name&&d.region==='ap-southeast-1'&&d.promoted===false,'rollout_candidate');
+     const next=receipt({...record,[t.field]:candidate},env.GITHUB_SHA);
+     console.log('FBMN invitation '+name+' exact candidate '+candidate);
+     await checkReceipt();
+     try{await variable(receiptName,raw===null?'POST':'PATCH',next);}catch{}
+     const observed=await variable(receiptName);
+     if(!equal(observed,next)){
+      // If absence is confirmed, stop only the exact SDK-returned candidate.
+      // Otherwise never adopt or stop an ambiguous version.
+      need(equal(observed,raw),'rollout_receipt_changed');
+      await recheck();
+      need(await current(name,next)===t.previous,'rollout_predecessor');
+      await stopOwnedVersion(sdk,candidate,id,{expectedLive:t.previous});
+      throw Error('rollout_receipt_write');
+     }
+     raw=observed;record=next;
+    }
+    const detail=await sdk.showDeployment({deploymentId:candidate});
+    need(detail.isOk()&&detail.value.id===candidate&&detail.value.serviceId===id&&detail.value.status!=='stopped','rollout_candidate');
+    await probe(name,candidateOrigin(detail.value.previewDomain,t.origin),candidate,t.source,true);
+    await recheck();need(await current(name)===t.previous,'rollout_predecessor');
+    const promoted=await sdk.promote({appId:id,deploymentId:candidate,timeoutSeconds:120,signal:AbortSignal.timeout(150000)});
+    need(promoted.isOk(),'rollout_promotion_unknown');
+   }
+   live=await current(name);need(live===record[t.field],'rollout_live');
+   await probe(name,t.origin,live,t.source,true);
+   await recheck();need(await current(name)===live,'rollout_live');
+   await stopOwnedVersion(sdk,t.previous,id,{expectedLive:live});
+   need(await current(name)===live,'rollout_live');
+   console.log('FBMN invitation '+name+' live '+JSON.stringify({sourceSha:t.source,version:live,serviceId:id}));
+  }
+  await advance('fbmn-control');
+  const missing=await requestStatus(roles['fbmn-resolver'].origin,'/api/v1/resolve',{body:{code:'NO-'+randomBytes(12).toString('hex').toUpperCase(),protocolVersion:1}});
+  need(missing.status===404,'rollout_resolver');
+  await advance('fbmn-order');
+  const synced=await firstTick();
+  need(synced,'rollout_first_cycle');
+  console.log('FBMN invitation backend rollout complete '+JSON.stringify(record));
+ }finally{rmSync(temp,{recursive:true,force:true});}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main(process.env).catch(e=>{
+ const code=e?.message;
+ console.error('FBMN invitation rollout stopped: '+(/^(?:rollout_[a-z_]+|main_advanced|main_ci_not_green|version_stop_[a-z_]+|upgrade_[a-z_]+|activation_[a-z_]+)$/.test(code??'')?code:'provider_or_contract_failed'));
+ process.exitCode=1;
+});

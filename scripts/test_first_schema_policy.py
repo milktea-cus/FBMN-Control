@@ -67,6 +67,21 @@ class BootstrapPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_invitation_rollout_exact_closed_pr_main_owner(self):
+        self.event["issue"] = {"number": 1, "state": "closed", "pull_request": {
+            "url": "https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1"}}
+        self.event["comment"]["body"] = "/rollout fbmn invitation " + self.env["GITHUB_SHA"]
+        proof = self.verify()
+        self.assertEqual(proof["operation"], "invitation-rollout")
+        self.assertFalse(proof["productionAuthorized"])
+        self.event["comment"]["body"] += " extra"
+        with self.assertRaises(ValueError):
+            self.verify()
+        self.event["comment"]["body"] = "/rollout fbmn invitation " + self.env["GITHUB_SHA"]
+        self.event["issue"]["state"] = "open"
+        with self.assertRaises(ValueError):
+            self.verify()
+
     def test_exact_protected_policy_and_reconcile_only(self):
         result = self.verify()
         self.assertEqual(result["operation"], "first-schema")

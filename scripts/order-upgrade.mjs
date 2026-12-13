@@ -39,16 +39,16 @@ function candidateOrigin(value){
   /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.prisma\.(?:build|app)$/.test(u.hostname)&&u.origin!==p.origin,'upgrade_candidate_origin');
  return u.origin;
 }
-function probe(base,id,sourceSha,key,env){
+export function probe(base,id,sourceSha,key,env,expectedAccess='paused'){
  const checked=spawnSync('node',[new URL('./order-handoff-probe.mjs',import.meta.url).pathname],{
-  env:{PATH:env.PATH,HOME:env.RUNNER_TEMP,CI:'true'},input:JSON.stringify({base,mode:'business',key,expectedRevision:sourceSha}),
+  env:{PATH:env.PATH,HOME:env.RUNNER_TEMP,CI:'true'},input:JSON.stringify({base,mode:'business',key,expectedRevision:sourceSha,expectedAccess}),
   encoding:'utf8',timeout:orderProbeTimeoutMs('business'),maxBuffer:16384});
  const result=parseOrderProbeOutput(checked.stdout);
  console.log('FBMN Order upgrade proof '+JSON.stringify({version:id,location:base===p.origin?'live':'candidate',
   ...(result??{attempts:0,readiness502s:0,status:0,kind:'child',stage:'input'})}));
  need(checked.status===0&&result?.kind==='ready','upgrade_readiness');
 }
-async function routeProbe(base,request=fetch){
+export async function routeProbe(base,request=fetch){
  const r=await request(base+'/maintenance/tick',{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000)});
  const ok=r.status===405&&r.headers.get('allow')?.toUpperCase()==='POST';
  await r.body?.cancel().catch(()=>{});need(ok,'upgrade_route');

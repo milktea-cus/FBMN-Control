@@ -24,6 +24,7 @@ export function validateProbeInput(x){
  need(x.mode==='old'?x.base===pins.origin:true);
  need(x.mode==='business'?/^[a-f0-9]{64}$/.test(x.key??''):x.key===undefined);
  need(x.expectedRevision===undefined||x.mode==='business'&&/^[a-f0-9]{40}$/.test(x.expectedRevision));
+ need(x.expectedAccess===undefined||x.mode==='business'&&['paused','running'].includes(x.expectedAccess));
  return x;
 }
 function isReadiness502(result){
@@ -84,7 +85,10 @@ async function once(input,request){
   if(fail)return fail;
   fail=await check('denied','/api/v1/release-check',403,r=>r.value?.error==='forbidden');
   if(fail)return fail;
-  fail=await check('paused','/api/v1/me',503,r=>r.value?.error==='npp_paused');
+  // Initial commissioning/maintenance expects a paused NPP. A compatible
+  // update of an already active NPP instead proves the normal auth denial.
+  const running=input.expectedAccess==='running';
+  fail=await check('paused','/api/v1/me',running?401:503,r=>r.value?.error===(running?'unauthorized':'npp_paused'));
   if(fail)return fail;
  }
  return {stage:'complete',kind:'ready',status:200};
