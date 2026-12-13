@@ -238,10 +238,22 @@ async function main(env){
      if(name==='fbmn-control'){
       writeFileSync(join(t.appPath,'control-activation.json'),JSON.stringify({mode:'business',sourceSha:t.source,...cfg}),{mode:0o600});
      }else{
-      copyFileSync(new URL('./order-handoff-boot.mjs',import.meta.url),join(t.appPath,'order-handoff-boot.mjs'));
-      writeFileSync(join(t.appPath,'order-handoff-proof.json'),JSON.stringify(makeHandoffProof('business',t.source,wanted)),{mode:0o600});
+      const boot=new URL('./order-handoff-boot.mjs',import.meta.url);
+      const proof=JSON.stringify(makeHandoffProof('business',t.source,wanted));
+      copyFileSync(boot,join(t.appPath,'order-handoff-boot.mjs'));
+      writeFileSync(join(t.appPath,'order-handoff-proof.json'),proof,{mode:0o600});
       writeFileSync(join(t.appPath,'index.js'),launcher);
-      const smoke=spawnSync('bun',[join(t.appPath,'index.js')],{cwd:t.appPath,
+      // Never execute a newly selected Order archive (including its Bun
+      // project configuration) on the credential-bearing deployment runner.
+      // CI tests the exact archive; here test only the trusted launcher and
+      // refusal guard with data in a fresh directory, no candidate modules.
+      const smokeDir=join(temp,'order-boot-smoke');
+      mkdirSync(smokeDir,{mode:0o700});
+      copyFileSync(boot,join(smokeDir,'order-handoff-boot.mjs'));
+      writeFileSync(join(smokeDir,'index.js'),launcher);
+      writeFileSync(join(smokeDir,'order-handoff-proof.json'),proof,{mode:0o600});
+      writeFileSync(join(smokeDir,'plan.json'),JSON.stringify({instance:'fbmn-order',sourceSha:t.source}));
+      const smoke=spawnSync('bun',[join(smokeDir,'index.js')],{cwd:smokeDir,
        env:{PATH:env.PATH,HOME:join(temp,'home')},encoding:'utf8',timeout:15000,maxBuffer:65536});
       need(smoke.status===1&&smoke.stdout.includes('FBMN_ORDER_BOOT_STARTED')&&
        smoke.stderr.includes('FBMN_ORDER_CONFIGURATION_REFUSED')&&!smoke.stdout.includes('FBMN_ORDER_CONFIGURATION_VERIFIED'),'rollout_order_smoke');
