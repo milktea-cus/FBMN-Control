@@ -62,15 +62,18 @@ export function orderReceipt(raw,source){
  need(sha(source)&&source!==initialRollout.orderSha,'rollout_receipt');
  const allowedVersion=v=>version(v)&&!oldIds.includes(v)&&v!==initialRollout.controlCandidate;
  if(raw!==null){
-  need(raw&&Object.keys(raw).sort().join(',')==='orderCandidate,previousSourceSha,previousVersion,schemaVersion,sourceSha'&&
-   raw.schemaVersion===1&&sha(raw.sourceSha)&&sha(raw.previousSourceSha)&&raw.sourceSha!==raw.previousSourceSha&&
+  need(raw&&Object.keys(raw).sort().join(',')==='completed,orderCandidate,previousSourceSha,previousVersion,schemaVersion,sourceSha'&&
+   raw.schemaVersion===1&&typeof raw.completed==='boolean'&&sha(raw.sourceSha)&&sha(raw.previousSourceSha)&&raw.sourceSha!==raw.previousSourceSha&&
    raw.sourceSha!==initialRollout.orderSha&&allowedVersion(raw.previousVersion)&&allowedVersion(raw.orderCandidate)&&
    raw.orderCandidate!==raw.previousVersion&&raw.orderCandidate!==initialRollout.orderCandidate&&
    (raw.previousSourceSha===initialRollout.orderSha)===(raw.previousVersion===initialRollout.orderCandidate),'rollout_receipt');
   if(raw.sourceSha===source)return raw;
+  // A retained candidate is not a release receipt until the exact live
+  // deployment and successful Connector cycle have both been verified.
+  need(raw.completed,'rollout_order_incomplete');
  }
  return {schemaVersion:1,sourceSha:source,previousSourceSha:raw?.sourceSha??initialRollout.orderSha,
-  previousVersion:raw?.orderCandidate??initialRollout.orderCandidate,orderCandidate:null};
+  previousVersion:raw?.orderCandidate??initialRollout.orderCandidate,orderCandidate:null,completed:false};
 }
 export function checkHistory(history,live,serviceId,previous,candidate){
  need(Array.isArray(history)&&history.length<=1000&&history.every(v=>v&&version(v.id)&&
@@ -285,6 +288,20 @@ async function main(env){
    await advance('fbmn-order');
    const synced=await firstTick();
    need(synced,'rollout_first_cycle');
+   if(orderOnly){
+    // Recheck exact source, deployment identity and receipt after the cycle.
+    // Persist completion separately from candidate retention, with readback.
+    await recheck();
+    need(await current('fbmn-order')===record.orderCandidate,'rollout_live');
+    if(!record.completed){
+     const completed=parseReceipt({...record,completed:true},targetSource);
+     await checkReceipt();
+     try{await variable(activeReceiptName,'PATCH',completed);}catch{}
+     const observed=await variable(activeReceiptName);
+     need(equal(observed,completed),'rollout_receipt_write');
+     raw=observed;record=completed;
+    }
+   }
   }
   console.log((orderOnly?'FBMN compatible Order rollout complete ':controlOnly?'FBMN compatible Control rollout complete ':'FBMN invitation backend rollout complete ')+JSON.stringify(record));
  }finally{rmSync(temp,{recursive:true,force:true});}

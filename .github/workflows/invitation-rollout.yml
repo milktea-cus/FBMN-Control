@@ -44,6 +44,14 @@ jobs:
           ref: ${{ steps.preflight.outputs.order_sha }}
           path: order
           persist-credentials: false
+      - name: Checkout independent pinned Order policy verifier (not candidate code)
+        if: steps.preflight.outputs.order_sha != '' && startsWith(github.event.comment.body, '/rollout fbmn order ')
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: milktea-cus/FBMN-Order
+          ref: 9bc31257e4398b8cdc071c176c09fce94b43035f
+          path: order-policy
+          persist-credentials: false
       - name: Verify independent protected Order target
         if: steps.preflight.outputs.order_sha != ''
         env:

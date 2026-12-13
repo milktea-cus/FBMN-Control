@@ -69,11 +69,16 @@ test('Control-only updates reuse the last verified production candidate and reje
 test('Order-only updates retain an independent exact predecessor and reject cross-service candidates',()=>{
  const previous='cpv_b86jgis0zj932alnij5ahh94',id='cps_mzp3zeom4lzm4lze5j4c71y3';
  const first=orderReceipt(null,sha);
- assert.deepEqual(first,{schemaVersion:1,sourceSha:sha,previousSourceSha:orderSha,previousVersion:previous,orderCandidate:null});
+ assert.deepEqual(first,{schemaVersion:1,sourceSha:sha,previousSourceSha:orderSha,previousVersion:previous,orderCandidate:null,completed:false});
  const retained=orderReceipt({...first,orderCandidate:'cpv_neworder'},sha);
  assert.deepEqual(orderReceipt(retained,sha),retained);
- const next=orderReceipt(retained,'b'.repeat(40));
+ assert.throws(()=>orderReceipt(retained,'b'.repeat(40)),/rollout_order_incomplete/);
+ const completed=orderReceipt({...retained,completed:true},sha);
+ assert.deepEqual(orderReceipt(completed,sha),completed);
+ const next=orderReceipt(completed,'b'.repeat(40));
  assert.equal(next.previousVersion,'cpv_neworder');assert.equal(next.previousSourceSha,sha);assert.equal(next.orderCandidate,null);
+ assert.equal(next.completed,false);
+ assert.throws(()=>orderReceipt({...retained,completed:'true'},sha));
  assert.doesNotThrow(()=>checkHistory([{id:previous,status:'stopped',serviceId:id},{id:'cpv_neworder',status:'running',serviceId:id}],
   'cpv_neworder',id,next.previousVersion,null));
  assert.throws(()=>orderReceipt({...first,orderCandidate:'cpv_dbj4g5k9j5ia6r31rzukrh48'},sha));
