@@ -13,7 +13,7 @@ import {Connector} from "../src/connector";
 import {AdminAuth} from "../src/admin-auth";
 import {controlService,resolverService} from "../src/service";
 import {server} from "../src/http";
-import {Fault,newSecret,inventoryFor,sameTargets} from "../src/validation";
+import {Fault,newSecret,inventoryFor,inventoryDigest,sameTargets} from "../src/validation";
 
 const actor={subject:"platform-admin",email:"platform@example.com"};
 function inventory(id:string){
@@ -132,6 +132,47 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(resolve(b.route.code),expect(404));
     const duplicate=envelope(aa,{cursor:2});await connector.call("poll",duplicate,aa.secret);
     await assert.rejects(connector.call("poll",duplicate,aa.secret),expect(409));
+    // Expired IDs may be reused exactly as before even without a sweep.
+    await db.requestReceipt.update({where:{instanceId_requestId:{instanceId:aa.id,requestId:duplicate.requestId}},data:{expiresAt:new Date(now)}});
+    await connector.call("poll",duplicate,aa.secret);
+    await assert.rejects(connector.call("poll",duplicate,aa.secret),expect(409));
+    const marker="expiry-regression";
+    await db.requestReceipt.createMany({data:Array.from({length:130},(_,i)=>({
+      instanceId:i%2===0?aa.id:bb.id,requestId:randomUUID(),fingerprint:marker,
+      expiresAt:new Date(now-1000-i)
+    }))});
+    const live=await db.requestReceipt.create({data:{instanceId:bb.id,requestId:randomUUID(),fingerprint:marker,expiresAt:new Date(now+60000)}});
+    const syncBody={schemaVersion:1,inventory:null,inventoryDigest:inventoryDigest(inventoryFor(inventory(aa.id))),buildSha:"a".repeat(40),apiVersion:1,cursor:2,paused:false,accessRevision:2,owner:own,pendingOwner:null};
+    await call(aa,"poll",{cursor:2});
+    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),2);
+    now+=1000;
+    const pulse=await call(aa,"sync",syncBody);
+    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),0);
+    assert.ok(await db.requestReceipt.findUnique({where:{instanceId_requestId:{instanceId:live.instanceId,requestId:live.requestId}}}));
+    assert.ok("needsHeartbeat" in pulse&&pulse.needsHeartbeat===false&&pulse.command===null);
+    const stamp=(await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat;
+    assert.equal(stamp?.getTime(),now);
+    now+=1000;
+    const changedPulse=await call(aa,"sync",{...syncBody,paused:true,accessRevision:3});
+    assert.ok("needsHeartbeat" in changedPulse&&changedPulse.needsHeartbeat===true&&changedPulse.command===null);
+    assert.equal((await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat?.getTime(),stamp?.getTime());
+    const changedInventory={...inventory(aa.id),apiOrigin:"https://different-target.example.com"};
+    const changedDigest=inventoryDigest(inventoryFor(changedInventory));
+    const changedAttestation=await call(aa,"sync",{...syncBody,inventoryDigest:changedDigest});
+    assert.ok("needsHeartbeat" in changedAttestation&&changedAttestation.needsHeartbeat===true&&changedAttestation.command===null);
+    assert.equal((await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat?.getTime(),stamp?.getTime());
+    await assert.rejects(call(aa,"sync",{...syncBody,inventory:changedInventory,inventoryDigest:changedDigest}),expect(409));
+    await assert.rejects(call(aa,"sync",{...syncBody,inventory:inventory(aa.id),inventoryDigest:changedDigest}),expect(409));
+    await assert.rejects(call(aa,"sync",{...syncBody,inventoryDigest:"invalid"}),expect(400));
+    await assert.rejects(call(aa,"sync",{...syncBody,cursor:1}),expect(409));
+    await assert.rejects(call(bb,"sync",syncBody,aa.secret),expect(401));
+    const fullSync=await call(aa,"sync",{...syncBody,inventory:inventory(aa.id)});
+    assert.ok("needsHeartbeat" in fullSync&&fullSync.needsHeartbeat===false&&fullSync.command===null);
+    // The preceding sync checks deliberately advanced the fake clock.
+    // Re-anchor to the real clock for the Resolver's strict one-hour
+    // expiry validation; do not loosen the production validation.
+    now=Date.now();
+    await hb(aa,2,false,2,own);
     const lookup=newSecret();
     const auth=new AdminAuth("https://ep-control.neonauth.us-east-1.aws.neon.tech/neondb/auth","https://control.example.com",[actor],async(_url,init)=>{
       if(String(_url).endsWith("/sign-in/email")){
@@ -193,6 +234,9 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     now+=100000;
     assert.equal((await registry.detail(aa.id)).connection,"OFFLINE");
     const pause=await registry.enqueue(aa.id,{type:"PAUSE",payload:{expectedAccessRevision:2}},actor);
+    const pendingSync=await call(aa,"sync",syncBody);
+    assert.ok("needsHeartbeat" in pendingSync&&pendingSync.needsHeartbeat===false);
+    assert.equal((pendingSync.command as {commandId:string})?.commandId,pause.commandId);
     await assert.rejects(resolve(a.route.code),expect(404));assert.equal((await invite(aa,own.id)).invite,null);await ack(aa,pause);
     await hb(aa,3,true,3,own);
     const beforeRotate=await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}});

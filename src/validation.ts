@@ -110,6 +110,12 @@ export function inventoryFor(v:unknown):Metadata {
   return out;
 }
 
+// Stable digest of validated inventory. Order uses the same sorted
+// key/value pairs and canonical Neon issuer (without a trailing slash).
+export function inventoryDigest(inventory:Metadata){
+  return digest(JSON.stringify(Object.keys(inventory).sort().map(key=>[key,inventory[key]])));
+}
+
 const dynamic=new Set(["adminVersion","backupReference","backupStatus","backupAt"]);
 export function sameTargets(expected:Metadata,observed:Metadata){
   const keys=new Set([...Object.keys(expected),...Object.keys(observed)]);
