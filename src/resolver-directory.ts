@@ -1,4 +1,4 @@
-import type {Client} from "@libsql/client";
+import type {Client} from "@libsql/client" with {"resolution-mode":"import"};
 import {code,instanceId,integer,string,object,exact,checkedOrigin,publicLogo,identifier,digest,conflict,invalid,missing} from "./validation";
 
 // This database contains only the public route projection and opaque Owner

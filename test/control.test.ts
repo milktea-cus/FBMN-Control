@@ -10,6 +10,8 @@ import {spawnSync} from "node:child_process";
 import {createDb} from "../src/db";
 import {Registry} from "../src/registry";
 import {Connector} from "../src/connector";
+import {ResolverDirectory,directorySchema,verifyDirectory} from "../src/resolver-directory";
+import {RouteProjection} from "../src/route-projection";
 import {AdminAuth} from "../src/admin-auth";
 import {controlService,resolverService} from "../src/service";
 import {server} from "../src/http";
@@ -37,7 +39,12 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
   const migration=spawnSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},encoding:"utf8"});
   assert.equal(migration.status,0,migration.stderr);
   const db=createDb(url);
-  let now=Date.now()-1200002,registry=new Registry(db,"https://links.example.com",()=>new Date(now)),connector=new Connector(db,()=>new Date(now));
+  const {createClient}=await import("@libsql/client");
+  const directoryClient=createClient({url:"file:"+join(dir,"directory.db")});
+  for(const ddl of directorySchema)await directoryClient.execute(ddl);
+  await verifyDirectory(directoryClient);
+  const directory=new ResolverDirectory(directoryClient),projection=new RouteProjection(db,directory);
+  let now=Date.now()-1200002,registry=new Registry(db,"https://links.example.com",()=>new Date(now),projection),connector=new Connector(db,()=>new Date(now),projection);
   const aa={id:"npp-a",credentialId:randomUUID(),generation:1,secret:newSecret()},bb={id:"npp-b",credentialId:randomUUID(),generation:1,secret:newSecret()};
   const envelope=(n:typeof aa,extra:object={})=>({protocolVersion:1,instanceId:n.id,requestId:randomUUID(),credentialId:n.credentialId,generation:n.generation,...extra});
   const call=(n:typeof aa,endpoint:string,extra:object={},secret=n.secret)=>connector.call(endpoint,envelope(n,extra),secret,registry.linkOrigin);
@@ -168,6 +175,10 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(call(bb,"sync",syncBody,aa.secret),expect(401));
     const fullSync=await call(aa,"sync",{...syncBody,inventory:inventory(aa.id)});
     assert.ok("needsHeartbeat" in fullSync&&fullSync.needsHeartbeat===false&&fullSync.command===null);
+    const v2=await call(aa,"sync-v2",syncBody);
+    assert.ok("invitationSnapshot" in v2&&v2.invitationSnapshot);
+    assert.deepEqual(v2.invitationSnapshot.invite,activeInvite);
+    assert.equal(v2.invitationSnapshot.ownerId,own.id);
     // The preceding sync checks deliberately advanced the fake clock.
     // Re-anchor to the real clock for the Resolver's strict one-hour
     // expiry validation; do not loosen the production validation.
@@ -193,7 +204,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(auth.verify("stale.signed",true),expect(403));
     control=controlService(registry,connector,auth,lookup);
     const internal=await listen(control);
-    resolver=resolverService("https://control.example.com",lookup,(input,init)=>fetch(String(input).replace("https://control.example.com",internal),init));
+    resolver=resolverService("https://control.example.com",lookup,async()=>{throw Error("Control offline");},undefined,directory);
     const publicOrigin=await listen(resolver);
     const post=(origin:string,path:string,data:object,token?:string)=>fetch(origin+path,{method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(data)});
     // Return a fresh route using the real resolver contract and never expose admin endpoints.
@@ -247,7 +258,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     assert.equal((await registry.detail(bb.id)).actualPaused,true);
   }finally{
     if(resolver)await close(resolver);if(control)await close(control);
-    await db.$disconnect();rmSync(dir,{recursive:true,force:true});
+    directoryClient.close();await db.$disconnect();rmSync(dir,{recursive:true,force:true});
   }
 });
 

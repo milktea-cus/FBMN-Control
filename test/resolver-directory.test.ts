@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {createClient} from "@libsql/client";
 import {ResolverDirectory,directorySchema,verifyDirectory,ownerBinding,type DirectorySnapshot} from "../src/resolver-directory";
 import {resolverService} from "../src/resolver";
 import {Fault,newSecret} from "../src/validation";
@@ -16,6 +15,7 @@ function active(id:string,c:string,revision=1):DirectorySnapshot{
 const status=(n:number)=>(e:unknown)=>e instanceof Fault&&e.status===n;
 test("Persistent independent Resolver: two NPPs, restart, CAS, fence, pause/resume and permanent tombstones",async()=>{
   const dir=mkdtempSync(join(tmpdir(),"fbmn-directory-")),url="file:"+join(dir,"directory.db");
+  const {createClient}=await import("@libsql/client");
   let client=createClient({url});
   let server:ReturnType<typeof resolverService>|undefined;
   try{
