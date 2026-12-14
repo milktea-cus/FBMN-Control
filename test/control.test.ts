@@ -163,6 +163,11 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(call(bb,"sync",syncBody,aa.secret),expect(401));
     const fullSync=await call(aa,"sync",{...syncBody,inventory:inventory(aa.id)});
     assert.ok("needsHeartbeat" in fullSync&&fullSync.needsHeartbeat===false&&fullSync.command===null);
+    // The preceding sync checks deliberately advanced the fake clock.
+    // Re-anchor to the real clock for the Resolver's strict one-hour
+    // expiry validation; do not loosen the production validation.
+    now=Date.now();
+    await hb(aa,2,false,2,own);
     const lookup=newSecret();
     const auth=new AdminAuth("https://ep-control.neonauth.us-east-1.aws.neon.tech/neondb/auth","https://control.example.com",[actor],async(_url,init)=>{
       if(String(_url).endsWith("/sign-in/email")){
