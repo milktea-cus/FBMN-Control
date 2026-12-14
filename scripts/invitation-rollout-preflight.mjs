@@ -81,6 +81,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).hr
   const env=process.env,event=JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8'));
   const auth=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-first-schema-policy.json'),'utf8'));
   const proof=await verifyRollout(env,event,auth);
+  need(proof.controlOnly===true&&!proof.orderOnly,'control_only_rollout');
   writeFileSync(join(env.RUNNER_TEMP,'fbmn-order-upgrade-preflight.json'),JSON.stringify(proof));
   if(proof.orderSha&&env.GITHUB_OUTPUT)appendFileSync(env.GITHUB_OUTPUT,'order_sha='+proof.orderSha+'\n');
   console.log(proof.orderOnly?'FBMN compatible exact reviewed Order main verified':proof.controlOnly?'FBMN compatible exact reviewed Control main verified':'FBMN invitation exact reviewed Control and Order main verified');
