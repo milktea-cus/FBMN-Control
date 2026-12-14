@@ -1,11 +1,11 @@
 import type {PrismaClient,Instance} from "@prisma/client";
-import {object,exact,string,identifier,instanceId,integer,email,boolean,instant,secret,digest,matches,inventoryFor,sameTargets,invalid,conflict,denied} from "./validation";
+import {object,exact,string,identifier,instanceId,integer,email,boolean,instant,secret,digest,matches,inventoryFor,inventoryDigest,sameTargets,invalid,conflict,denied} from "./validation";
 import {audit,commandView,expected,owner,initialOwner,pendingOwner,type Owner,type PendingOwner} from "./registry";
 
 const baseKeys=["protocolVersion","instanceId","requestId","credentialId","generation"];
 const fields:Record<string,string[]>={confirm:[],enroll:["credential","schemaVersion","inventory"],rotate:["nextCredentialId","nextCredential","nextGeneration"],
   heartbeat:["schemaVersion","inventory","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
-  sync:["schemaVersion","inventory","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
+  sync:["schemaVersion","inventory","inventoryDigest","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
   "customer-invite":["ownerId"],poll:["cursor"],ack:["commandId","revision","status","errorCode"]};
 export class Connector {
   constructor(readonly db:PrismaClient,readonly clock:()=>Date=()=>new Date()){}
@@ -44,10 +44,10 @@ export class Connector {
           const renewed=await tx.requestReceipt.updateMany({where:{instanceId:id,requestId,expiresAt:{lte:now}},data});
           if(renewed.count!==1)throw conflict();
         }else await tx.requestReceipt.create({data:{instanceId:id,requestId,...data}});
-        // Global time-index range, bounded per heartbeat. No per-instance
-        // history scan, no additional schema or provider credential. All
-        // instances share the same expiry rule; never delete a live receipt.
-        if(endpoint==="heartbeat"||endpoint==="sync"&&b.inventory!==null)await tx.$executeRaw`
+        // Global time-index range, bounded per poll/heartbeat/sync.
+        // Each successful polling cycle can reclaim expired receipts even
+        // without a full heartbeat. No per-instance history scan or schema change.
+        if(endpoint==="heartbeat"||endpoint==="sync"||endpoint==="poll")await tx.$executeRaw`
           DELETE FROM "RequestReceipt" WHERE rowid IN (
             SELECT rowid FROM "RequestReceipt" WHERE "expiresAt" <= ${now.toISOString()}
             ORDER BY "expiresAt" LIMIT 128
@@ -84,6 +84,10 @@ export class Connector {
         const full=endpoint==="heartbeat"||b.inventory!==null;
         const inventory=full?inventoryFor(b.inventory):null;
         if((inventory&&!sameTargets(expected(n),inventory))||integer(b.cursor,0)!==n.cursor)throw conflict();
+        if(endpoint==="sync"){
+          if(typeof b.inventoryDigest!=="string"||!/^[a-f0-9]{64}$/.test(b.inventoryDigest))throw invalid();
+          if(inventory&&inventoryDigest(inventory)!==b.inventoryDigest)throw conflict();
+        }
         const paused=boolean(b.paused),accessRevision=integer(b.accessRevision);
         if(accessRevision<n.accessRevision)throw conflict();
         let actual:Owner|null=null,pending:PendingOwner|null=null;
@@ -101,10 +105,13 @@ export class Connector {
         }
         const previous=owner(n);
         if(!full){
-          // A lightweight authenticated pulse never changes authority or
-          // inventory. A changed snapshot must go through the original full
-          // heartbeat validations before polling or refreshing freshness.
-          if(!n.lastHeartbeat||!n.observedJson||n.buildSha!==b.buildSha||n.heartbeatCursor!==n.cursor||
+          // Credit freshness only when the current authenticated inventory
+          // digest attests to the same validated configuration AND that
+          // configuration still matches the registry's expected targets.
+          // A change or missing attestation requires a full heartbeat.
+          const observed=n.observedJson?inventoryFor(JSON.parse(n.observedJson)):null;
+          if(!n.lastHeartbeat||!observed||inventoryDigest(observed)!==b.inventoryDigest||
+            !sameTargets(expected(n),observed)||n.buildSha!==b.buildSha||n.heartbeatCursor!==n.cursor||
             paused!==n.actualPaused||accessRevision!==n.accessRevision||
             JSON.stringify(actual)!==JSON.stringify(previous)||JSON.stringify(pending)!==JSON.stringify(pendingOwner(n)))
             return {...header,ok:true,needsHeartbeat:true,command:null};

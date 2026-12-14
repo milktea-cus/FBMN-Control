@@ -13,7 +13,7 @@ import {Connector} from "../src/connector";
 import {AdminAuth} from "../src/admin-auth";
 import {controlService,resolverService} from "../src/service";
 import {server} from "../src/http";
-import {Fault,newSecret,inventoryFor,sameTargets} from "../src/validation";
+import {Fault,newSecret,inventoryFor,inventoryDigest,sameTargets} from "../src/validation";
 
 const actor={subject:"platform-admin",email:"platform@example.com"};
 function inventory(id:string){
@@ -142,16 +142,13 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
       expiresAt:new Date(now-1000-i)
     }))});
     const live=await db.requestReceipt.create({data:{instanceId:bb.id,requestId:randomUUID(),fingerprint:marker,expiresAt:new Date(now+60000)}});
+    const syncBody={schemaVersion:1,inventory:null,inventoryDigest:inventoryDigest(inventoryFor(inventory(aa.id))),buildSha:"a".repeat(40),apiVersion:1,cursor:2,paused:false,accessRevision:2,owner:own,pendingOwner:null};
     await call(aa,"poll",{cursor:2});
-    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker}}),131);
-    await hb(aa,2,false,2,own);
     assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),2);
-    await hb(aa,2,false,2,own);
-    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),0);
-    assert.ok(await db.requestReceipt.findUnique({where:{instanceId_requestId:{instanceId:live.instanceId,requestId:live.requestId}}}));
-    const syncBody={schemaVersion:1,inventory:null,buildSha:"a".repeat(40),apiVersion:1,cursor:2,paused:false,accessRevision:2,owner:own,pendingOwner:null};
     now+=1000;
     const pulse=await call(aa,"sync",syncBody);
+    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),0);
+    assert.ok(await db.requestReceipt.findUnique({where:{instanceId_requestId:{instanceId:live.instanceId,requestId:live.requestId}}}));
     assert.ok("needsHeartbeat" in pulse&&pulse.needsHeartbeat===false&&pulse.command===null);
     const stamp=(await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat;
     assert.equal(stamp?.getTime(),now);
@@ -159,6 +156,14 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     const changedPulse=await call(aa,"sync",{...syncBody,paused:true,accessRevision:3});
     assert.ok("needsHeartbeat" in changedPulse&&changedPulse.needsHeartbeat===true&&changedPulse.command===null);
     assert.equal((await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat?.getTime(),stamp?.getTime());
+    const changedInventory={...inventory(aa.id),apiOrigin:"https://different-target.example.com"};
+    const changedDigest=inventoryDigest(inventoryFor(changedInventory));
+    const changedAttestation=await call(aa,"sync",{...syncBody,inventoryDigest:changedDigest});
+    assert.ok("needsHeartbeat" in changedAttestation&&changedAttestation.needsHeartbeat===true&&changedAttestation.command===null);
+    assert.equal((await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat?.getTime(),stamp?.getTime());
+    await assert.rejects(call(aa,"sync",{...syncBody,inventory:changedInventory,inventoryDigest:changedDigest}),expect(409));
+    await assert.rejects(call(aa,"sync",{...syncBody,inventory:inventory(aa.id),inventoryDigest:changedDigest}),expect(409));
+    await assert.rejects(call(aa,"sync",{...syncBody,inventoryDigest:"invalid"}),expect(400));
     await assert.rejects(call(aa,"sync",{...syncBody,cursor:1}),expect(409));
     await assert.rejects(call(bb,"sync",syncBody,aa.secret),expect(401));
     const fullSync=await call(aa,"sync",{...syncBody,inventory:inventory(aa.id)});
