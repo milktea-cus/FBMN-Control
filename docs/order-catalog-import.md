@@ -1,5 +1,7 @@
 # LOT 07 first FBMN-Order catalog
 
+> **Retired Order write path — 14 December 2026.** Order independent production rollout succeeded in [Order run 49185018644](https://github.com/milktea-cus/FBMN-Order/actions/runs/49185018644), source `acc4311a2340ca87a95b82cfd1a80444c202436e`, version `cpv_fk9381kr4f5dgas5l2czgrhz`, current schema. Order owns its deployment, backup, migration and catalog commands on [Order issue #2](https://github.com/milktea-cus/FBMN-Order/issues/2). Do not execute historical Control-side Order write commands below. Retained code, tests and receipts are historical evidence. The Control-only `/rollout fbmn control CONTROL_MAIN_SHA` command is unchanged.
+
 Owner explicitly approved importing the 72 confirmed carton rows immediately,
 overriding the source table's 2027-01-01 effective date for this initial
 catalog. Private payload effective date is 2026-12-13; price source remains

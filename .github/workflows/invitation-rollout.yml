@@ -10,7 +10,7 @@ permissions:
   checks: read
 jobs:
   rollout:
-    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository_id == '1489891113' && github.repository_owner_id == '301684921' && github.actor_id == '301684921' && github.event.issue.number == 1 && github.event.issue.state == 'closed' && github.event.issue.pull_request.url == 'https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1' && (github.event.comment.body == format('/rollout fbmn invitation {0}', github.sha) || github.event.comment.body == format('/rollout fbmn control {0}', github.sha) || startsWith(github.event.comment.body, format('/rollout fbmn order {0} ', github.sha)))
+    if: github.ref == 'refs/heads/main' && github.run_attempt == '1' && github.repository_id == '1489891113' && github.repository_owner_id == '301684921' && github.actor_id == '301684921' && github.event.issue.number == 1 && github.event.issue.state == 'closed' && github.event.issue.pull_request.url == 'https://api.github.com/repos/milktea-cus/FBMN-Control/pulls/1' && github.event.comment.body == format('/rollout fbmn control {0}', github.sha)
     concurrency:
       group: fbmn-first-schema
       queue: max
@@ -29,7 +29,6 @@ jobs:
         with:
           bun-version: '1.3.13'
       - name: Verify protected Control target and exact reviewed main
-        id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
           FBMN_POLICY_READ_TOKEN: ${{ secrets.FBMN_POLICY_READ_TOKEN }}
@@ -37,53 +36,18 @@ jobs:
         run: |
           python3 scripts/first-schema-policy.py
           node scripts/invitation-rollout-preflight.mjs
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        if: steps.preflight.outputs.order_sha != ''
-        with:
-          repository: milktea-cus/FBMN-Order
-          ref: ${{ steps.preflight.outputs.order_sha }}
-          path: order
-          persist-credentials: false
-      - name: Checkout independent pinned Order policy verifier (not candidate code)
-        if: steps.preflight.outputs.order_sha != '' && startsWith(github.event.comment.body, '/rollout fbmn order ')
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          repository: milktea-cus/FBMN-Order
-          ref: 9bc31257e4398b8cdc071c176c09fce94b43035f
-          path: order-policy
-          persist-credentials: false
-      - name: Verify independent protected Order target
-        if: steps.preflight.outputs.order_sha != ''
-        env:
-          GH_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
-          FBMN_POLICY_READ_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
-          FBMN_ORDER_UPGRADE_SHA: ${{ steps.preflight.outputs.order_sha }}
-        run: python3 scripts/order-handoff-policy.py
       - name: Retrieve exactly tested Control API archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir "$RUNNER_TEMP/invitation-control"
           node --input-type=module -e 'import{fetchVerifiedApiArchive}from"./scripts/fetch-first-schema-ci.mjs";await fetchVerifiedApiArchive({...process.env,RUNNER_TEMP:process.env.RUNNER_TEMP+"/invitation-control"},"fbmn-control")'
-      - name: Retrieve exactly tested Order API archive
-        if: steps.preflight.outputs.order_sha != ''
-        env:
-          GH_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
-          FBMN_ORDER_UPGRADE_SHA: ${{ steps.preflight.outputs.order_sha }}
-        run: |
-          mkdir "$RUNNER_TEMP/invitation-order"
-          node --input-type=module -e 'import{fetchVerifiedApiArchive}from"./scripts/fetch-first-schema-ci.mjs";await fetchVerifiedApiArchive({...process.env,RUNNER_TEMP:process.env.RUNNER_TEMP+"/invitation-order",GITHUB_REPOSITORY:"milktea-cus/FBMN-Order",GITHUB_REPOSITORY_ID:"1487165614",GITHUB_SHA:process.env.FBMN_ORDER_UPGRADE_SHA},"fbmn-order")'
-      - name: Update selected production service (backup and apply only reviewed catalog price column if required)
+      - name: Update only existing Control API service
         env:
           GH_TOKEN: ${{ github.token }}
           FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
           FBMN_PRISMA_PROVISION_TOKEN: ${{ secrets.FBMN_PRISMA_PROVISION_TOKEN }}
-          FBMN_TURSO_PLATFORM_TOKEN: ${{ startsWith(github.event.comment.body, '/rollout fbmn order ') && secrets.FBMN_TURSO_PLATFORM_TOKEN || '' }}
           FBMN_RESOLVER_LOOKUP_KEY: ${{ secrets.FBMN_RESOLVER_LOOKUP_KEY }}
-          FBMN_FIRST_NPP_RELAY_TOKEN: ${{ steps.preflight.outputs.order_sha != '' && secrets.FBMN_FIRST_NPP_RELAY_TOKEN || '' }}
-          FBMN_ORDER_CONTROL_WRAP_KEY: ${{ steps.preflight.outputs.order_sha != '' && secrets.FBMN_ORDER_CONTROL_WRAP_KEY || '' }}
-          FBMN_ORDER_WEB_PUSH_EDGE_KEY: ${{ steps.preflight.outputs.order_sha != '' && secrets.FBMN_ORDER_WEB_PUSH_EDGE_KEY || '' }}
-          FBMN_ORDER_WEB_PUSH_VAPID_JWK: ${{ steps.preflight.outputs.order_sha != '' && secrets.FBMN_ORDER_WEB_PUSH_VAPID_JWK || '' }}
         run: |
           set -euo pipefail
           sdk="$RUNNER_TEMP/invitation-control/fbmn-prisma-cli"

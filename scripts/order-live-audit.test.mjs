@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,existsSync} from 'node:fs';
 import {classifyLiveLogs,auditLive,verifyAuditContext,selectAuditTargets,readAuditReceipt} from './order-live-audit.mjs';
 const token='a'.repeat(64);
 test('audit log classification emits fixed counts, not bodies, identifiers or credentials',()=>{
@@ -53,16 +53,22 @@ test('audit probes only exact pinned live targets, bounded quiet interval, no wr
  const bad=sdk();bad.showDeployment=async()=>ok({id:live.order,serviceId:'cps_wrong'});
  await assert.rejects(()=>auditLive({sdk:bad,token,request:()=>{throw Error('unexpected HTTP');}}),/audit_deployment/);
 });
-test('audit uses a separate concurrency group from production handoff',()=>{
- const workflow=readFileSync(new URL('../.github/workflows/order-first-npp.yml',import.meta.url),'utf8');
- const [handoff,afterAudit]=workflow.split('\n  audit:\n');
- assert.ok(afterAudit);
- const [audit,upgrade]=afterAudit.split('\n  upgrade:\n');
- assert.ok(audit&&upgrade);
- assert.match(upgrade,/group: fbmn-first-schema\n/);
- assert.match(handoff,/group: fbmn-first-schema\n/);
- assert.match(audit,/group: fbmn-order-live-audit\n/);
- assert.doesNotMatch(audit,/group: fbmn-first-schema\n/);
+test('historical audit remains isolated and retired Order production entrypoints are absent',()=>{
+ const workflows=new URL('../.github/workflows/',import.meta.url);
+ const workflow=readFileSync(new URL('order-first-npp.yml',workflows),'utf8');
+ const jobs=workflow.split('\njobs:\n')[1];
+ assert.ok(jobs);
+ assert.deepEqual([...jobs.matchAll(/^  ([a-z-]+):$/gm)].map(x=>x[1]),['audit']);
+ assert.match(jobs,/group: fbmn-order-live-audit\n/);
+ assert.doesNotMatch(jobs,/group: fbmn-first-schema\n/);
+ assert.match(jobs,/format\('\/audit fbmn order \{0\}'/);
+ assert.doesNotMatch(jobs,/\/prepare fbmn order|\/activate fbmn order|\/upgrade fbmn order/);
+ assert.equal(existsSync(new URL('order-catalog-import.yml',workflows)),false);
+ assert.equal(existsSync(new URL('order-credential-handoff.yml',workflows)),false);
+ const rollout=readFileSync(new URL('invitation-rollout.yml',workflows),'utf8');
+ assert.match(rollout,/format\('\/rollout fbmn control \{0\}'/);
+ assert.match(rollout,/group: fbmn-first-schema\n/);
+ assert.doesNotMatch(rollout,/\/rollout fbmn (?:order|invitation)|repository: milktea-cus\/FBMN-Order|FBMN_ORDER_CONTROL_WRAP_KEY|FBMN_TURSO_PLATFORM_TOKEN/);
 });
 test('incident command requires exact owner, closed bootstrap PR, main and first attempt',()=>{
  const sha='a'.repeat(40),env={GITHUB_REPOSITORY:'milktea-cus/FBMN-Control',GITHUB_REPOSITORY_ID:'1489891113',GITHUB_REPOSITORY_OWNER_ID:'301684921',GITHUB_ACTOR_ID:'301684921',GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'issue_comment',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:sha};

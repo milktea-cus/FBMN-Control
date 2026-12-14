@@ -153,6 +153,8 @@ async function main(env){
  const auth=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-first-schema-policy.json'),'utf8'));
  const preflight=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'fbmn-order-upgrade-preflight.json'),'utf8'));
  const controlOnly=preflight.controlOnly===true,orderOnly=preflight.orderOnly===true;
+ // The independent Order repository is now the sole active Order rollout path.
+ need(controlOnly&&!orderOnly,'control_only_rollout');
  const targetOrderSha=preflight.orderSha??orderSha;
  const targetSource=orderOnly?targetOrderSha:env.GITHUB_SHA;
  const names=orderOnly?['fbmn-order']:controlOnly?['fbmn-control']:['fbmn-control','fbmn-order'];
