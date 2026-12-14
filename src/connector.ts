@@ -33,10 +33,24 @@ export class Connector {
       // All authenticated requests except read-only confirm and customer invitation consume an ID. The
       // client retries lost replies with fresh IDs; command ACK is independently idempotent.
       if(endpoint!=="confirm"&&endpoint!=="customer-invite"){
-        await tx.requestReceipt.deleteMany({where:{instanceId:id,expiresAt:{lte:now}}});
+        // The previous per-instance expiry sweep scanned the receipt history
+        // on every poll. Preserve the exact 24-hour replay window with one
+        // primary-key lookup, including when cleanup has not reached an ID.
         const old=await tx.requestReceipt.findUnique({where:{instanceId_requestId:{instanceId:id,requestId}}});
-        if(old)throw conflict();
-        await tx.requestReceipt.create({data:{instanceId:id,requestId,fingerprint:digest(endpoint),expiresAt:new Date(now.getTime()+86400000)}});
+        const data={fingerprint:digest(endpoint),expiresAt:new Date(now.getTime()+86400000)};
+        if(old){
+          if(old.expiresAt>now)throw conflict();
+          const renewed=await tx.requestReceipt.updateMany({where:{instanceId:id,requestId,expiresAt:{lte:now}},data});
+          if(renewed.count!==1)throw conflict();
+        }else await tx.requestReceipt.create({data:{instanceId:id,requestId,...data}});
+        // Global time-index range, bounded per heartbeat. No per-instance
+        // history scan, no additional schema or provider credential. All
+        // instances share the same expiry rule; never delete a live receipt.
+        if(endpoint==="heartbeat")await tx.$executeRaw`
+          DELETE FROM "RequestReceipt" WHERE rowid IN (
+            SELECT rowid FROM "RequestReceipt" WHERE "expiresAt" <= ${now.toISOString()}
+            ORDER BY "expiresAt" LIMIT 128
+          )`;
       }
       if(endpoint==="confirm")return {...header,ok:true};
       if(endpoint==="customer-invite"){

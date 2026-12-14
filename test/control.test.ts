@@ -132,6 +132,23 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(resolve(b.route.code),expect(404));
     const duplicate=envelope(aa,{cursor:2});await connector.call("poll",duplicate,aa.secret);
     await assert.rejects(connector.call("poll",duplicate,aa.secret),expect(409));
+    // Expired IDs may be reused exactly as before even without a sweep.
+    await db.requestReceipt.update({where:{instanceId_requestId:{instanceId:aa.id,requestId:duplicate.requestId}},data:{expiresAt:new Date(now)}});
+    await connector.call("poll",duplicate,aa.secret);
+    await assert.rejects(connector.call("poll",duplicate,aa.secret),expect(409));
+    const marker="expiry-regression";
+    await db.requestReceipt.createMany({data:Array.from({length:130},(_,i)=>({
+      instanceId:i%2===0?aa.id:bb.id,requestId:randomUUID(),fingerprint:marker,
+      expiresAt:new Date(now-1000-i)
+    }))});
+    const live=await db.requestReceipt.create({data:{instanceId:bb.id,requestId:randomUUID(),fingerprint:marker,expiresAt:new Date(now+60000)}});
+    await call(aa,"poll",{cursor:2});
+    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker}}),131);
+    await hb(aa,2,false,2,own);
+    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),2);
+    await hb(aa,2,false,2,own);
+    assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),0);
+    assert.ok(await db.requestReceipt.findUnique({where:{instanceId_requestId:{instanceId:live.instanceId,requestId:live.requestId}}}));
     const lookup=newSecret();
     const auth=new AdminAuth("https://ep-control.neonauth.us-east-1.aws.neon.tech/neondb/auth","https://control.example.com",[actor],async(_url,init)=>{
       if(String(_url).endsWith("/sign-in/email")){
