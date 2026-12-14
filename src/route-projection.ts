@@ -1,0 +1,39 @@
+import type {PrismaClient} from "@prisma/client";
+import {expected,owner,pendingOwner,getInstance} from "./registry";
+import {ResolverDirectory,ownerBinding,type DirectorySnapshot,type PublicRoute} from "./resolver-directory";
+import {instanceId,checkedOrigin,readyInventory,missing,conflict} from "./validation";
+
+// All authority changes acquire the Control DB write lock by doing their
+// existing registry write, then fence the independent directory before commit.
+// Reconciliation takes that same lock and publishes only committed registry
+// state with a directory CAS. No distributed lock lease or wall-clock ordering.
+export class RouteProjection{
+  constructor(readonly db:PrismaClient,readonly directory:ResolverDirectory){}
+  fence(id:string){return this.directory.fence(id);}
+  async reconcile(id:string){
+    instanceId(id);
+    await this.db.$transaction(async tx=>{
+      const locked=await tx.$executeRawUnsafe('UPDATE "Instance" SET "verifiedAt"="verifiedAt" WHERE "id"=?',id);
+      if(locked!==1)throw missing();
+      const version=(await this.directory.get(id))?.version??0;
+      const n=await getInstance(tx,id),latest=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
+      if(!latest||!["PENDING","ACTIVE","REVOKED"].includes(latest.state))throw conflict();
+      const actual=owner(n),pending=await tx.command.findFirst({where:{instanceId:id,status:"PENDING"},select:{id:true}});
+      let route:PublicRoute|null=null;
+      if(latest.state==="ACTIVE"&&n.enrolledAt&&n.lastHeartbeat&&actual?.active&&!pendingOwner(n)&&!n.actualPaused&&!n.desiredPaused&&n.heartbeatCursor===n.cursor&&!pending){
+        const m=readyInventory(expected(n)),issuer=String(m.neonAuthUrl).replace(/\/$/,"");
+        route={status:"active",instanceId:id,code:latest.code,name:String(m.displayName),apiOrigin:checkedOrigin(m.apiOrigin),
+          authOrigin:checkedOrigin(new URL(issuer).origin),authIssuer:issuer,imageOrigin:checkedOrigin(m.imageOrigin),
+          revision:latest.revision,protocolVersion:1,apiVersion:1,...(n.logoKey?{logoKey:n.logoKey}:{})};
+      }
+      const snapshot:DirectorySnapshot={instanceId:id,revision:latest.revision,code:latest.code,
+        state:latest.state as DirectorySnapshot["state"],route,ownerKey:route&&actual?ownerBinding(id,actual.id):null};
+      await this.directory.publish(snapshot,version);
+    },{timeout:10000});
+  }
+  async bootstrap(){
+    const rows=await this.db.instance.findMany({select:{id:true},orderBy:{id:"asc"},take:1001});
+    if(rows.length>1000)throw conflict();
+    for(const row of rows)await this.reconcile(row.id);
+  }
+}

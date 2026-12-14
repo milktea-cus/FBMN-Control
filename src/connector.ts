@@ -1,4 +1,5 @@
 import type {PrismaClient,Instance} from "@prisma/client";
+import type {RouteProjection} from "./route-projection";
 import {object,exact,string,identifier,instanceId,integer,email,boolean,instant,secret,digest,matches,inventoryFor,inventoryDigest,sameTargets,invalid,conflict,denied} from "./validation";
 import {audit,commandView,expected,owner,initialOwner,pendingOwner,type Owner,type PendingOwner} from "./registry";
 
@@ -8,15 +9,19 @@ const fields:Record<string,string[]>={confirm:[],enroll:["credential","schemaVer
   sync:["schemaVersion","inventory","inventoryDigest","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
   "customer-invite":["ownerId"],poll:["cursor"],ack:["commandId","revision","status","errorCode"]};
 export class Connector {
-  constructor(readonly db:PrismaClient,readonly clock:()=>Date=()=>new Date()){}
+  constructor(readonly db:PrismaClient,readonly clock:()=>Date=()=>new Date(),readonly projection?:RouteProjection){}
   async call(endpoint:string,raw:unknown,bearer:string,linkOrigin?:string){
+    const v2=endpoint==="sync-v2";
+    if(v2){if(!this.projection||!linkOrigin)throw invalid();endpoint="sync";}
     if(!Object.hasOwn(fields,endpoint))throw invalid();
     const b=object(raw);exact(b,[...baseKeys,...fields[endpoint]!]);
     if(b.protocolVersion!==1)throw invalid();
     const id=instanceId(b.instanceId),requestId=identifier(b.requestId),credentialId=identifier(b.credentialId),generation=integer(b.generation);
     const auth=secret(bearer),now=this.clock();
     const header={protocolVersion:1,instanceId:id,requestId,credentialId,generation};
-    return this.db.$transaction(async tx=>{
+    let reconcile=false;
+    let snapshotOwner:string|null=null;
+    const result=await this.db.$transaction(async tx=>{
       const n=await tx.instance.findUnique({where:{id}});
       if(!n)throw denied();
       if(endpoint==="enroll"){
@@ -104,6 +109,7 @@ export class Connector {
           }
         }
         const previous=owner(n);
+        snapshotOwner=actual?.id??null;
         if(!full){
           // Credit freshness only when the current authenticated inventory
           // digest attests to the same validated configuration AND that
@@ -138,6 +144,11 @@ export class Connector {
         await tx.instance.update({where:{id},data:{observedJson:JSON.stringify(inventory),lastHeartbeat:now,buildSha:b.buildSha,
           actualPaused:paused,accessRevision,heartbeatCursor:n.cursor,ownerJson:actual?JSON.stringify(actual):null,pendingOwnerJson:pending?JSON.stringify(pending):null,
           ...(first?{initialOwnerJson:null}:{})}});
+        if(this.projection){
+          reconcile=true;
+          if(first||paused!==n.actualPaused||accessRevision!==n.accessRevision||n.heartbeatCursor!==n.cursor||
+            JSON.stringify(actual)!==JSON.stringify(previous)||JSON.stringify(pending)!==JSON.stringify(pendingOwner(n)))await this.projection.fence(id);
+        }
         if(endpoint==="sync")return {...header,ok:true,needsHeartbeat:false,command:await nextCommand(n.cursor)};
         return {...header,ok:true};
       }
@@ -158,9 +169,14 @@ export class Connector {
         if(moved.count!==1)throw conflict();
         await tx.command.update({where:{id:commandId},data:{status,errorCode,ackAt:now}});
         await audit(tx,id,"connector","COMMAND_ACK",{commandId,revision,status,errorCode});
+        if(this.projection){await this.projection.fence(id);reconcile=true;}
         return {...header,ok:true};
       }
       throw invalid();
-    });
+    },{timeout:10000});
+    if(reconcile)await this.projection?.reconcile(id);
+    if(v2)return {...result,invitationSnapshot:"needsHeartbeat" in result&&result.needsHeartbeat===false?
+      await this.projection!.directory.invitation(id,snapshotOwner,linkOrigin!):null};
+    return result;
   }
 }

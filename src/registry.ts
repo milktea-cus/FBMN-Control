@@ -1,4 +1,5 @@
 import {randomUUID} from "node:crypto";
+import type {RouteProjection} from "./route-projection";
 import type {Prisma,PrismaClient,Instance,Command} from "@prisma/client";
 import {object,exact,string,identifier,instanceId,integer,email,subject,boolean,code,newCode,newSecret,digest,publicLogo,readyInventory,inventoryFor,resources,invalid,conflict,missing,checkedOrigin,type Metadata} from "./validation";
 
@@ -40,7 +41,7 @@ export function view(n:Instance,now=new Date()){
     accessRevision:n.accessRevision,cursor:n.cursor,heartbeatCursor:n.heartbeatCursor,owner:owner(n),pendingOwner:pendingOwner(n),initialOwnerAttestation:initialOwner(n),console:consoleLinks(inventory)};
 }
 export class Registry {
-  constructor(readonly db:PrismaClient,readonly linkOrigin:string,readonly clock:()=>Date=()=>new Date()){}
+  constructor(readonly db:PrismaClient,readonly linkOrigin:string,readonly clock:()=>Date=()=>new Date(),readonly projection?:RouteProjection){}
   async create(raw:unknown,actor:Actor){
     const b=object(raw);exact(b,["instanceId","inventory","verificationRef","logoKey","contact"]);
     const id=instanceId(b.instanceId),m=readyInventory(inventoryFor(b.inventory)),ref=identifier(b.verificationRef);
@@ -117,7 +118,7 @@ export class Registry {
   async enqueue(id:string,raw:unknown,actor:Actor){
     const b=object(raw);exact(b,["type","payload"]);
     const type=string(b.type,32),p=object(b.payload),now=this.clock();
-    return this.db.$transaction(async tx=>{
+    const result=await this.db.$transaction(async tx=>{
       const n=await getInstance(tx,id);
       if(!n.enrolledAt||!n.lastHeartbeat||n.heartbeatCursor!==n.cursor||await tx.command.findFirst({where:{instanceId:id,status:"PENDING"}}))throw conflict();
       // Acknowledgement is not a heartbeat. Require fresh actual state for
@@ -149,13 +150,16 @@ export class Registry {
         issuedAt:now,expiresAt:new Date(now.getTime()+900000)}});
       await tx.instance.update({where:{id},data:{desiredPaused}});
       await audit(tx,id,actor.subject,"COMMAND_QUEUED",{commandId:c.id,type,revision:c.revision});
+      await this.projection?.fence(id);
       return {...commandView(c),status:c.status};
-    });
+    },{timeout:10000});
+    await this.projection?.reconcile(id);
+    return result;
   }
   async route(id:string,raw:unknown,actor:Actor){
     const b=object(raw);exact(b,["action","expectedRevision","expectedCode","expectedState"]);const action=string(b.action,16),now=this.clock();
     const revision=integer(b.expectedRevision),expectedCode=code(b.expectedCode),state=string(b.expectedState,16);
-    return this.db.$transaction(async tx=>{
+    const result=await this.db.$transaction(async tx=>{
       const n=await getInstance(tx,id);
       const latest=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
       if(!latest||latest.revision!==revision||latest.code!==expectedCode||latest.state!==state)throw conflict();
@@ -168,6 +172,7 @@ export class Registry {
         if(!lastResume||lastResume.revision>n.cursor)throw conflict();
         await tx.routeCode.update({where:{code:current.code},data:{state:"ACTIVE"}});
         await audit(tx,id,actor.subject,"ROUTE_ACTIVATED",{revision:current.revision});
+        await this.projection?.fence(id);
         return {code:current.code,state:"ACTIVE",revision:current.revision};
       }
       if(!["ROTATE","REVOKE"].includes(action))throw invalid();
@@ -175,10 +180,14 @@ export class Registry {
       const last=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
       const next=action==="ROTATE"?await tx.routeCode.create({data:{code:newCode(),instanceId:id,revision:integer((last?.revision??0)+1)}}):null;
       await audit(tx,id,actor.subject,"ROUTE_"+action,{revision:next?.revision??last?.revision??0});
+      await this.projection?.fence(id);
       return next?{code:next.code,state:next.state,revision:next.revision}:{state:"REVOKED"};
-    });
+    },{timeout:10000});
+    await this.projection?.reconcile(id);
+    return result;
   }
   async resolve(value:unknown){
+    if(this.projection)return this.projection.directory.resolve(value);
     const b=object(value);exact(b,["code","protocolVersion"]);
     if(b.protocolVersion!==1)throw invalid();const c=code(b.code);
     const row=await this.db.routeCode.findUnique({where:{code:c},include:{instance:true}});

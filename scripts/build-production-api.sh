@@ -19,16 +19,20 @@ cp -R "$app/node_modules/.prisma/client" "$out/node_modules/.prisma/"
 cp -R "$app/dist/src" "$out/dist/"
 cp "$shared/first-schema-core.mjs" "$shared/production-api-boot.mjs" "$out/"
 if [[ "$instance" == "fbmn-control" ]]; then
-cp "$shared/production-control-config.mjs" "$shared/production-control-business.mjs" "$shared/production-control-business-boot.mjs" "$out/"
+cp "$shared/production-control-config.mjs" "$shared/production-control-business.mjs" "$shared/production-control-business-boot.mjs" "$shared/production-resolver-storage.mjs" "$out/"
 # Separate entrypoints; index.js remains the auth-only commissioning artifact.
 # The resolver package can be deployed independently without the registry DB,
 # Prisma dependencies, admin identity or Firebase credentials.
 mkdir -p "$out/resolver"
-cp "$out/dist/src/"{resolver,http,validation}.js "$out/resolver/"
+cp "$out/dist/src/"{resolver,resolver-directory,http,validation}.js "$out/resolver/"
+cp "$shared/production-resolver-storage.mjs" "$out/resolver/directory-config.mjs"
 cp "$shared/production-resolver-config.mjs" "$out/resolver/config.mjs"
 cp "$shared/production-resolver-boot.mjs" "$out/resolver/index.mjs"
 printf '{"type":"commonjs","private":true}\n' > "$out/resolver/package.json"
 node --experimental-sqlite "$shared/build-production-relay.mjs" "$out"
+# Reuse the exact locked libSQL dependency closure, never Control/Prisma modules.
+cp -R "$out/relay/node_modules" "$out/resolver/"
+node --input-type=module -e 'import {readFileSync,writeFileSync} from "node:fs";const out=process.argv[1];for(const f of ["package.json","package-lock.json"]){const p=JSON.parse(readFileSync(out+"/relay/"+f,"utf8"));p.name="fbmn-resolver";if(p.packages)p.packages[""].name=p.name;writeFileSync(out+"/resolver/"+f,JSON.stringify(p)+"\n");}' "$out"
 # Provisioning must prove every expected injected value before either role's
 # normal entrypoint can touch a DB or FCM. This wrapper is part of the CI archive.
 for role in resolver relay; do
