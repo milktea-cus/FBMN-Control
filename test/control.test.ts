@@ -149,6 +149,20 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await hb(aa,2,false,2,own);
     assert.equal(await db.requestReceipt.count({where:{fingerprint:marker,expiresAt:{lte:new Date(now)}}}),0);
     assert.ok(await db.requestReceipt.findUnique({where:{instanceId_requestId:{instanceId:live.instanceId,requestId:live.requestId}}}));
+    const syncBody={schemaVersion:1,inventory:null,buildSha:"a".repeat(40),apiVersion:1,cursor:2,paused:false,accessRevision:2,owner:own,pendingOwner:null};
+    now+=1000;
+    const pulse=await call(aa,"sync",syncBody);
+    assert.ok("needsHeartbeat" in pulse&&pulse.needsHeartbeat===false&&pulse.command===null);
+    const stamp=(await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat;
+    assert.equal(stamp?.getTime(),now);
+    now+=1000;
+    const changedPulse=await call(aa,"sync",{...syncBody,paused:true,accessRevision:3});
+    assert.ok("needsHeartbeat" in changedPulse&&changedPulse.needsHeartbeat===true&&changedPulse.command===null);
+    assert.equal((await db.instance.findUniqueOrThrow({where:{id:aa.id}})).lastHeartbeat?.getTime(),stamp?.getTime());
+    await assert.rejects(call(aa,"sync",{...syncBody,cursor:1}),expect(409));
+    await assert.rejects(call(bb,"sync",syncBody,aa.secret),expect(401));
+    const fullSync=await call(aa,"sync",{...syncBody,inventory:inventory(aa.id)});
+    assert.ok("needsHeartbeat" in fullSync&&fullSync.needsHeartbeat===false&&fullSync.command===null);
     const lookup=newSecret();
     const auth=new AdminAuth("https://ep-control.neonauth.us-east-1.aws.neon.tech/neondb/auth","https://control.example.com",[actor],async(_url,init)=>{
       if(String(_url).endsWith("/sign-in/email")){
@@ -210,6 +224,9 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     now+=100000;
     assert.equal((await registry.detail(aa.id)).connection,"OFFLINE");
     const pause=await registry.enqueue(aa.id,{type:"PAUSE",payload:{expectedAccessRevision:2}},actor);
+    const pendingSync=await call(aa,"sync",syncBody);
+    assert.ok("needsHeartbeat" in pendingSync&&pendingSync.needsHeartbeat===false);
+    assert.equal((pendingSync.command as {commandId:string})?.commandId,pause.commandId);
     await assert.rejects(resolve(a.route.code),expect(404));assert.equal((await invite(aa,own.id)).invite,null);await ack(aa,pause);
     await hb(aa,3,true,3,own);
     const beforeRotate=await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}});

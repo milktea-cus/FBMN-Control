@@ -5,6 +5,7 @@ import {audit,commandView,expected,owner,initialOwner,pendingOwner,type Owner,ty
 const baseKeys=["protocolVersion","instanceId","requestId","credentialId","generation"];
 const fields:Record<string,string[]>={confirm:[],enroll:["credential","schemaVersion","inventory"],rotate:["nextCredentialId","nextCredential","nextGeneration"],
   heartbeat:["schemaVersion","inventory","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
+  sync:["schemaVersion","inventory","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
   "customer-invite":["ownerId"],poll:["cursor"],ack:["commandId","revision","status","errorCode"]};
 export class Connector {
   constructor(readonly db:PrismaClient,readonly clock:()=>Date=()=>new Date()){}
@@ -46,7 +47,7 @@ export class Connector {
         // Global time-index range, bounded per heartbeat. No per-instance
         // history scan, no additional schema or provider credential. All
         // instances share the same expiry rule; never delete a live receipt.
-        if(endpoint==="heartbeat")await tx.$executeRaw`
+        if(endpoint==="heartbeat"||endpoint==="sync"&&b.inventory!==null)await tx.$executeRaw`
           DELETE FROM "RequestReceipt" WHERE rowid IN (
             SELECT rowid FROM "RequestReceipt" WHERE "expiresAt" <= ${now.toISOString()}
             ORDER BY "expiresAt" LIMIT 128
@@ -71,10 +72,18 @@ export class Connector {
         await audit(tx,id,"connector","ROTATED",{generation:nextGeneration});
         return {...header,ok:true,nextCredentialId};
       }
-      if(endpoint==="heartbeat"){
+      const nextCommand=async(cursor:number)=>{
+        if(cursor!==n.cursor)throw conflict();
+        const next=await tx.command.findUnique({where:{instanceId_revision:{instanceId:id,revision:cursor+1}}});
+        // Expired commands still need a durable FAILED receipt; never skip revisions.
+        if(next&&next.status!=="PENDING")throw conflict();
+        return next?commandView(next):null;
+      };
+      if(endpoint==="heartbeat"||endpoint==="sync"){
         if(b.schemaVersion!==1||b.apiVersion!==1||typeof b.buildSha!=="string"||!/^[a-f0-9]{40}$/.test(b.buildSha))throw invalid();
-        const inventory=inventoryFor(b.inventory);
-        if(!sameTargets(expected(n),inventory)||integer(b.cursor,0)!==n.cursor)throw conflict();
+        const full=endpoint==="heartbeat"||b.inventory!==null;
+        const inventory=full?inventoryFor(b.inventory):null;
+        if((inventory&&!sameTargets(expected(n),inventory))||integer(b.cursor,0)!==n.cursor)throw conflict();
         const paused=boolean(b.paused),accessRevision=integer(b.accessRevision);
         if(accessRevision<n.accessRevision)throw conflict();
         let actual:Owner|null=null,pending:PendingOwner|null=null;
@@ -84,11 +93,24 @@ export class Connector {
         if(b.pendingOwner!==null){
           const v=object(b.pendingOwner);exact(v,["commandId","expiresAt"]);
           pending={commandId:identifier(v.commandId),expiresAt:instant(v.expiresAt).toISOString()};
-          const cmd=await tx.command.findUnique({where:{id:pending.commandId}});
-          if(!cmd||cmd.instanceId!==id||cmd.status!=="APPLIED"||!["OWNER_INVITE","OWNER_REPLACE"].includes(cmd.type)||
-            JSON.parse(cmd.payloadJson).claimUntil!==pending.expiresAt)throw conflict();
+          if(full){
+            const cmd=await tx.command.findUnique({where:{id:pending.commandId}});
+            if(!cmd||cmd.instanceId!==id||cmd.status!=="APPLIED"||!["OWNER_INVITE","OWNER_REPLACE"].includes(cmd.type)||
+              JSON.parse(cmd.payloadJson).claimUntil!==pending.expiresAt)throw conflict();
+          }
         }
         const previous=owner(n);
+        if(!full){
+          // A lightweight authenticated pulse never changes authority or
+          // inventory. A changed snapshot must go through the original full
+          // heartbeat validations before polling or refreshing freshness.
+          if(!n.lastHeartbeat||!n.observedJson||n.buildSha!==b.buildSha||n.heartbeatCursor!==n.cursor||
+            paused!==n.actualPaused||accessRevision!==n.accessRevision||
+            JSON.stringify(actual)!==JSON.stringify(previous)||JSON.stringify(pending)!==JSON.stringify(pendingOwner(n)))
+            return {...header,ok:true,needsHeartbeat:true,command:null};
+          await tx.instance.update({where:{id},data:{lastHeartbeat:now}});
+          return {...header,ok:true,needsHeartbeat:false,command:await nextCommand(n.cursor)};
+        }
         const first=!n.lastHeartbeat&&n.cursor===0;
         const attested=initialOwner(n);
         if(first){
@@ -109,16 +131,10 @@ export class Connector {
         await tx.instance.update({where:{id},data:{observedJson:JSON.stringify(inventory),lastHeartbeat:now,buildSha:b.buildSha,
           actualPaused:paused,accessRevision,heartbeatCursor:n.cursor,ownerJson:actual?JSON.stringify(actual):null,pendingOwnerJson:pending?JSON.stringify(pending):null,
           ...(first?{initialOwnerJson:null}:{})}});
+        if(endpoint==="sync")return {...header,ok:true,needsHeartbeat:false,command:await nextCommand(n.cursor)};
         return {...header,ok:true};
       }
-      if(endpoint==="poll"){
-        const cursor=integer(b.cursor,0);if(cursor!==n.cursor)throw conflict();
-        const next=await tx.command.findUnique({where:{instanceId_revision:{instanceId:id,revision:cursor+1}}});
-        // Expired commands are still delivered: the NPP records durable FAILED
-        // receipts so neither side skips a sequence revision.
-        if(next&&next.status!=="PENDING")throw conflict();
-        return {...header,ok:true,command:next?commandView(next):null};
-      }
+      if(endpoint==="poll")return {...header,ok:true,command:await nextCommand(integer(b.cursor,0))};
       if(endpoint==="ack"){
         const commandId=identifier(b.commandId),revision=integer(b.revision),status=string(b.status,16);
         const errorCode=b.errorCode===null?null:identifier(b.errorCode);
