@@ -70,8 +70,8 @@ export class ResolverDirectory{
   // Explicit revoke/rotate is irreversible in the directory, even if the
   // Registry commit is uncertain. Record the retirement and fence atomically.
   // A failed Registry mutation may require a fresh code; never revive this one.
-  async retireAndFence(id:string,retired:{code:string;revision:number}){
-    id=instanceId(id);const c=code(retired.code),revision=integer(retired.revision);
+  async retireAndFence(id:string,retired:{code:string;revision:number},expectedVersion:number){
+    id=instanceId(id);const c=code(retired.code),revision=integer(retired.revision);integer(expectedVersion,0);
     await this.ready();
     const tx=await this.db.transaction("write");
     try{
@@ -84,9 +84,15 @@ export class ResolverDirectory{
         if(!row||row.instance_id!==id||row.route_revision!==rev)throw new RouteHistoryConflict();
       };
       await retire(c,revision);
-      if(old?.snapshot.code&&old.snapshot.code!==c)await retire(old.snapshot.code,old.snapshot.revision);
-      await tx.execute({sql:"INSERT INTO resolver_routes(instance_id,version,fenced,route_revision,route_state) VALUES(?,1,1,0,'PENDING') ON CONFLICT(instance_id) DO UPDATE SET version=version+1,fenced=1",args:[id]});
+      const matches=(old?.version??0)===expectedVersion;
+      // A delayed directory transaction may outlive the Registry lock.
+      // Retire another code only if it is still the observed version.
+      // The explicitly requested code is always retired, even on conflict.
+      if(matches&&old?.snapshot.code&&old.snapshot.code!==c)await retire(old.snapshot.code,old.snapshot.revision);
+      if(matches||old?.snapshot.code===c)
+        await tx.execute({sql:"INSERT INTO resolver_routes(instance_id,version,fenced,route_revision,route_state) VALUES(?,1,1,0,'PENDING') ON CONFLICT(instance_id) DO UPDATE SET version=version+1,fenced=1",args:[id]});
       await tx.commit();
+      if(!matches)throw conflict();
     }finally{tx.close();}
   }
   async publish(raw:DirectorySnapshot,expectedVersion:number){

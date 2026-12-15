@@ -43,7 +43,7 @@ test("Persistent independent Resolver: two NPPs, restart, CAS, fence, pause/resu
     assert.equal((await post("AAA")).status,200);
     // Simulate a crash after the irreversible fence but before Registry publication,
     // then restoring an ACTIVE Registry snapshot. The code must stay retired.
-    await d.retireAndFence("npp-a",{code:"AAA",revision:1});
+    await d.retireAndFence("npp-a",{code:"AAA",revision:1},4);
     assert.equal((await post("AAA")).status,404);
     await assert.rejects(d.publish(a,5),status(409));
     const revoked:DirectorySnapshot={...paused,state:"REVOKED"};
@@ -51,6 +51,10 @@ test("Persistent independent Resolver: two NPPs, restart, CAS, fence, pause/resu
     await assert.rejects(d.publish(a,6),status(409));
     const next=active("npp-a","CCC",2);assert.equal(await d.publish(next,6),7);
     assert.equal((await post("CCC")).status,200);assert.equal((await post("AAA")).status,404);
+    // A late REVOKE for AAA cannot retire the new CCC route after its publication.
+    await assert.rejects(d.retireAndFence("npp-a",{code:"AAA",revision:1},4),status(409));
+    assert.equal((await post("CCC")).status,200);
+    assert.equal((await d.get("npp-a"))?.version,7);
     await assert.rejects(d.publish(a,7),status(409));
     await assert.rejects(d.publish(active("npp-c","AAA"),0),status(409));
     assert.equal(upstreamCalls,0);

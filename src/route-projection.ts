@@ -10,7 +10,7 @@ import {instanceId,checkedOrigin,readyInventory,missing,conflict} from "./valida
 export class RouteProjection{
   constructor(readonly db:PrismaClient,readonly directory:ResolverDirectory){}
   fence(id:string){return this.directory.fence(id);}
-  retireAndFence(id:string,retired:{code:string;revision:number}){return this.directory.retireAndFence(id,retired);}
+  retireAndFence(id:string,retired:{code:string;revision:number},expectedVersion:number){return this.directory.retireAndFence(id,retired,expectedVersion);}
   async reconcile(id:string){
     instanceId(id);
     await this.directory.ready();
