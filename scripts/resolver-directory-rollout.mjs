@@ -158,18 +158,40 @@ async function compareDirectory(registry,directory,writer){
 export async function waitDirectory(prove,attempts=36,wait=pause){
  for(let i=0;i<attempts;i++){try{return await prove();}catch(e){if(i===attempts-1)throw e;await wait(10000);}}
 }
-export async function probeDirectory(base,proof,{independent=false,key}={}){
+// Compare every row in the DB census, then exercise a bounded HTTP sample.
+// Share a conservative rolling budget across Control, candidate and stable
+// origins (the provider may use a shared peer). Retry only the throttled
+// request, not the already completed part of the sample.
+export function probeBudget({request=requestStatus,clock=Date.now,wait=pause}={}){
+ const sent=[];
+ return async(base,path,opts)=>{
+  for(let attempt=0;attempt<2;attempt++){
+   while(sent.length&&sent[0]+61000<=clock())sent.shift();
+   if(sent.length>=30){
+    await wait(Math.max(1,sent[0]+61000-clock()));
+    while(sent.length&&sent[0]+61000<=clock())sent.shift();
+   }
+   need(sent.length<30,'rollout_directory_probe_budget');
+   sent.push(clock());
+   const x=await request(base,path,opts);
+   if(x.status!==429||attempt===1)return x;
+   await wait(61000);
+  }
+ };
+}
+const budget=probeBudget();
+export async function probeDirectory(base,proof,{independent=false,key,request=budget}={}){
  if(independent){
-  const h=await requestStatus(base,'/health');need(h.status===200&&h.value?.directory==='independent','rollout_directory_reader_mode');
+  const h=await request(base,'/health');need(h.status===200&&h.value?.directory==='independent','rollout_directory_reader_mode');
  }
  const path=key?'/internal/v1/resolve':'/api/v1/resolve';
- for(const route of proof.codes){
-  const x=await requestStatus(base,path,{key,body:{code:route.code,protocolVersion:1}});
+ for(const route of proof.codes.slice(0,10)){
+  const x=await request(base,path,{key,body:{code:route.code,protocolVersion:1}});
   const {expiresAt,...actual}=x.value?.route??{};
   need(x.status===200&&equal(actual,route)&&Date.parse(expiresAt)>Date.now(),'rollout_directory_positive');
  }
- for(const c of [...proof.denied.filter(Boolean).slice(0,20),'NO-'+randomBytes(12).toString('hex').toUpperCase()]){
-  const x=await requestStatus(base,path,{key,body:{code:c,protocolVersion:1}});
+ for(const c of [...proof.denied.filter(Boolean).slice(0,10),'NO-'+randomBytes(12).toString('hex').toUpperCase()]){
+  const x=await request(base,path,{key,body:{code:c,protocolVersion:1}});
   need(x.status===404,'rollout_directory_negative');
  }
 }
@@ -223,6 +245,8 @@ export async function advanceResolver({sdk,PreBuilt,resolver,prepared,raw,record
  await recheck();need(await live()===candidate,'rollout_directory_service');
  await stopOwnedVersion(sdk,record.previousVersion,expected.id,{expectedLive:candidate});
  need(await live()===candidate,'rollout_directory_service');
+ // Complete the final census and live route proof before retaining completion.
+ await waitDirectory(async()=>probeDirectory(resolver.origin,await prepared.proof(),{independent:true}),12,pause);
  const next={...record,completed:true},observed=await save(next);
  need(equal(observed,next),'rollout_directory_receipt_write');
  return candidate;

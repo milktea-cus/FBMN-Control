@@ -409,7 +409,8 @@ async function main(env){
   });
   const resolverVersion=await advanceResolver({sdk,PreBuilt,resolver:resolverRole,prepared,raw:directoryRaw,record:directoryRecord,variable,recheck,checkHistory,readReceiptAfterWrite,legacyProof:cfg,source:env.GITHUB_SHA});
   if(proof){
-   await probeDirectory(resolverRole.origin,await prepared.proof(),{independent:true});
+   // advanceResolver already verified the final census and live probes before
+   // marking the cutover completed. Do not repeat a gating proof afterward.
    console.log('FBMN independent directory live '+JSON.stringify({sourceSha:env.GITHUB_SHA,resolverVersion,instances:proof.instances,active:proof.codes.length,denied:proof.denied.length}));
   }else{
    // Routine Control deploys must work even if every NPP is paused.

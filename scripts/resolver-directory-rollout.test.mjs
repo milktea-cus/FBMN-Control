@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {directoryReceipt,verifyDatabase,compareRows,waitDirectory} from './resolver-directory-rollout.mjs';
+import {directoryReceipt,verifyDatabase,compareRows,waitDirectory,probeBudget,probeDirectory} from './resolver-directory-rollout.mjs';
 const sha='a'.repeat(40),old='cpv_previous',candidate='cpv_candidate';
 test('directory rollout resumes only an exact retained candidate and preserves completed successor',()=>{
  const first=directoryReceipt(null,sha,old),next={...first,resolverCandidate:candidate};
@@ -35,4 +35,27 @@ test('cutover checks exact active metadata, owner binding, paused route and orph
 test('directory proof retries boundedly, never accepts a permanent mismatch',async()=>{
  let n=0;assert.equal(await waitDirectory(async()=>{if(++n<2)throw Error('mismatch');return true;},3,async()=>{}),true);
  await assert.rejects(waitDirectory(async()=>{throw Error('mismatch');},2,async()=>{}),/mismatch/);
+});
+
+test('shared rolling probe budget and bounded sampling preserve the public quota',async()=>{
+ let now=0;const sent=[],pauses=[];
+ const request=probeBudget({clock:()=>now,wait:async ms=>{now+=ms;pauses.push(ms);},request:async(base,path,opts)=>{
+  sent.push(now);
+  if(path==='/health')return {status:200,value:{directory:'independent'}};
+  const code=opts.body.code;
+  if(code.startsWith('ACTIVE'))return {status:200,value:{route:{code,expiresAt:new Date(Date.now()+60000).toISOString()}}};
+  return {status:404};
+ }});
+ const proof={codes:Array.from({length:1000},(_,i)=>({code:'ACTIVE'+i})),denied:Array.from({length:1000},(_,i)=>'DENIED'+i)};
+ await probeDirectory('https://candidate.example.com',proof,{independent:true,request});
+ await probeDirectory('https://stable.example.com',proof,{independent:true,request});
+ assert.equal(sent.length,44);
+ assert.deepEqual(pauses,[61000]);
+ assert.ok(sent.every(t=>sent.filter(v=>v<=t&&v>t-61000).length<=30));
+});
+test('429 retries only the throttled request after a full window',async()=>{
+ let now=0,n=0;const times=[];
+ const request=probeBudget({clock:()=>now,wait:async ms=>{now+=ms;},request:async()=>{times.push(now);return {status:++n===1?429:404};}});
+ assert.equal((await request('https://example.com','/api/v1/resolve',{})).status,404);
+ assert.deepEqual(times,[0,61000]);
 });
