@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {directoryReceipt,verifyDatabase,compareRows,waitDirectory,probeBudget,probeDirectory} from './resolver-directory-rollout.mjs';
+import {directoryReceipt,verifyDatabase,compareRows,waitDirectory,probeBudget,probeDirectory,proveReaderScope,isReaderWriteDenied} from './resolver-directory-rollout.mjs';
 const sha='a'.repeat(40),old='cpv_previous',candidate='cpv_candidate';
 test('directory rollout resumes only an exact retained candidate and preserves completed successor',()=>{
  const first=directoryReceipt(null,sha,old),next={...first,resolverCandidate:candidate};
@@ -58,4 +58,21 @@ test('429 retries only the throttled request after a full window',async()=>{
  const request=probeBudget({clock:()=>now,wait:async ms=>{now+=ms;},request:async()=>{times.push(now);return {status:++n===1?429:404};}});
  assert.equal((await request('https://example.com','/api/v1/resolve',{})).status,404);
  assert.deepEqual(times,[0,61000]);
+});
+
+test('reader scope recognizes explicit libSQL permission denials, not unrelated failures',()=>{
+ for(const error of [{code:'SQLITE_PERM'},{code:'SQLITE_AUTH'},{code:'SQLITE_READONLY'},{code:'FORBIDDEN'},{code:'UNKNOWN',message:"Authorization forbidden: Current session doesn't not have Write permission to namespace example"},{code:'UNKNOWN',message:'Not authorized to execute query: UPDATE'}])
+  assert.equal(isReaderWriteDenied(error),true);
+ for(const error of [{code:'SQLITE_BUSY'},{code:'SQLITE_ERROR',message:'no such table'},{code:'TIMEOUT',message:'request timeout'},{code:'BLOCKED',message:'server busy'},{code:'HTTP_401',message:'token expired'}])
+  assert.equal(isReaderWriteDenied(error),false);
+});
+test('scope proof refuses successful reader write, unknown errors, writer failures and failed readback',async()=>{
+ const checks=[],writer={execute:async sql=>{assert.match(sql,/WHERE 0$/);}},verify=async client=>{checks.push(client);};
+ const reader={execute:async()=>{throw Object.assign(Error('permission denied'),{code:'SQLITE_PERM'});}};
+ await proveReaderScope(writer,reader,verify);
+ assert.deepEqual(checks,[writer,reader,reader]);
+ await assert.rejects(proveReaderScope(writer,{execute:async()=>{}},verify),/scope_write_allowed/);
+ await assert.rejects(proveReaderScope(writer,{execute:async()=>{throw Error('timeout');}},verify),/scope_unclassified_denial/);
+ await assert.rejects(proveReaderScope({execute:async()=>{throw Error('writer failed');}},reader,verify),/writer failed/);
+ let n=0;await assert.rejects(proveReaderScope(writer,reader,async()=>{if(++n===3)throw Error('readback failed');}),/readback failed/);
 });
