@@ -48,6 +48,9 @@ jobs:
           FBMN_GITHUB_CONFIG_TOKEN: ${{ secrets.FBMN_GITHUB_CONFIG_TOKEN }}
           FBMN_PRISMA_PROVISION_TOKEN: ${{ secrets.FBMN_PRISMA_PROVISION_TOKEN }}
           FBMN_RESOLVER_LOOKUP_KEY: ${{ secrets.FBMN_RESOLVER_LOOKUP_KEY }}
+          FBMN_TURSO_PLATFORM_TOKEN: ${{ secrets.FBMN_TURSO_PLATFORM_TOKEN }}
+          FBMN_RESOLVER_WRITER_TOKEN: ${{ secrets.FBMN_RESOLVER_WRITER_TOKEN }}
+          FBMN_RESOLVER_READER_TOKEN: ${{ secrets.FBMN_RESOLVER_READER_TOKEN }}
         run: |
           set -euo pipefail
           sdk="$RUNNER_TEMP/invitation-control/fbmn-prisma-cli"
