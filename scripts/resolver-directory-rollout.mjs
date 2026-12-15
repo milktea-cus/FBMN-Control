@@ -72,7 +72,7 @@ export function variableNames(raw,role){
  }
  return names;
 }
-export async function prepareDirectory({env,temp,root,read,mutate,controlProject,resolver,recheck}){
+export async function prepareDirectory({env,temp,root,read,mutate,controlProject,resolver,recheck,initialCutover=true}){
  await recheck();
  verifyDatabase(await json(turso+'/databases/fbmn-resolver',env.FBMN_TURSO_PLATFORM_TOKEN),'fbmn-resolver',databaseId,directoryUrl);
  verifyDatabase(await json(turso+'/databases/fbmn-control',env.FBMN_TURSO_PLATFORM_TOKEN),'fbmn-control',registryId,registryUrl);
@@ -98,7 +98,7 @@ export async function prepareDirectory({env,temp,root,read,mutate,controlProject
   await wd.execute('UPDATE resolver_routes SET version=version WHERE 0');
   let denied=false;
   try{await rd.execute('UPDATE resolver_routes SET version=version WHERE 0');}
-  catch(e){denied=/AUTH|READONLY|PERMISSION/.test(String(e?.code??'').toUpperCase())||/not authorized|read.only|permission denied|not permitted/i.test(String(e?.message??''));}
+  catch(e){denied=/AUTH|READONLY|PERMISSION/.test(String(e?.code??'').toUpperCase())||/not authorized|read.?only|permission denied|not permitted/i.test(String(e?.message??''));}
   need(denied,'rollout_directory_reader_scope');await verify(rd);
  }finally{wd.close();rd.close();}
  for(const [id,role,token] of [[controlProject,'writer',writer],[project,'reader',reader]]){
@@ -108,10 +108,11 @@ export async function prepareDirectory({env,temp,root,read,mutate,controlProject
   }
   need(directoryKeys.every(k=>vars(id,role).includes(k)),'rollout_directory_variables');
  }
- const registryToken=await mint(env,'fbmn-control','read-only','1h');
- need(registryToken!==writer&&registryToken!==reader,'rollout_directory_credentials');
+ const registryToken=initialCutover?await mint(env,'fbmn-control','read-only','1h'):null;
+ if(registryToken)need(registryToken!==writer&&registryToken!==reader,'rollout_directory_credentials');
  return {project,appPath,writerProof:directoryProof('writer',values(writer)),readerProof:directoryProof('reader',values(reader)),
   async proof(){
+   need(registryToken,'rollout_directory_contract');
    const db=connect({url:registryUrl,authToken:registryToken}),directory=open(reader),writerDb=open(writer);
    try{return await compareDirectory(db,directory,writerDb);}
    finally{db.close();directory.close();writerDb.close();}
@@ -187,7 +188,12 @@ export async function advanceResolver({sdk,PreBuilt,resolver,prepared,raw,record
   return readReceiptAfterWrite(()=>variable(receiptName),raw,next);
  }
  let id=await live(),candidate=record.resolverCandidate;
- if(record.completed){need(id===candidate,'rollout_directory_service');return candidate;}
+ if(record.completed){
+  need(id===candidate,'rollout_directory_service');
+  const old=await sdk.showDeployment({deploymentId:record.previousVersion});
+  need(old.isOk()&&old.value.serviceId===expected.id&&old.value.status==='stopped','rollout_directory_service');
+  return candidate;
+ }
  if(id===record.previousVersion){
   if(!candidate){
    await recheck();need(await live()===id,'rollout_directory_service');

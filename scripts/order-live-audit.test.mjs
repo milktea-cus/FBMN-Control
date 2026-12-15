@@ -68,7 +68,12 @@ test('historical audit remains isolated and retired Order production entrypoints
  const rollout=readFileSync(new URL('invitation-rollout.yml',workflows),'utf8');
  assert.match(rollout,/format\('\/rollout fbmn control \{0\}'/);
  assert.match(rollout,/group: fbmn-first-schema\n/);
- assert.doesNotMatch(rollout,/\/rollout fbmn (?:order|invitation)|repository: milktea-cus\/FBMN-Order|FBMN_ORDER_CONTROL_WRAP_KEY|FBMN_TURSO_PLATFORM_TOKEN/);
+ assert.doesNotMatch(rollout,/\/rollout fbmn (?:order|invitation)|repository: milktea-cus\/FBMN-Order|FBMN_ORDER_CONTROL_WRAP_KEY/);
+ assert.match(rollout,/FBMN_RESOLVER_WRITER_TOKEN/);
+ assert.match(rollout,/FBMN_RESOLVER_READER_TOKEN/);
+ const directory=readFileSync(new URL('./resolver-directory-rollout.mjs',import.meta.url),'utf8');
+ assert.doesNotMatch(directory,/fbmn-order/);
+ assert.match(directory,/name!=='fbmn-control'\|\|permission==='read-only'&&expiry==='1h'/);
 });
 test('incident command requires exact owner, closed bootstrap PR, main and first attempt',()=>{
  const sha='a'.repeat(40),env={GITHUB_REPOSITORY:'milktea-cus/FBMN-Control',GITHUB_REPOSITORY_ID:'1489891113',GITHUB_REPOSITORY_OWNER_ID:'301684921',GITHUB_ACTOR_ID:'301684921',GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'issue_comment',GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:sha};

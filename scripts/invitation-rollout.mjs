@@ -313,7 +313,7 @@ async function main(env){
    const t=specs[name],live=await current(name);
    await probe(name,t.origin,live,live===t.previous?t.oldSource:t.source,controlOnly||orderOnly||live!==t.previous);
   }
-  const prepared=await prepareDirectory({env,temp,root,read,mutate,controlProject:specs['fbmn-control'].project,resolver:resolverRole,recheck});
+  const prepared=await prepareDirectory({env,temp,root,read,mutate,controlProject:specs['fbmn-control'].project,resolver:resolverRole,recheck,initialCutover:!directoryRecord.completed});
   async function advance(name){
    const t=specs[name],id=t.service.id;
    let live=await current(name),candidate=record[t.field];
@@ -404,12 +404,18 @@ async function main(env){
   if(!orderOnly)await advance('fbmn-control');
   // The exact predecessor writer has stopped. Prove the committed Registry
   // and directory before directing independent Resolver traffic to it.
-  const proof=await waitDirectory(async()=>{
+  const proof=directoryRecord.completed?null:await waitDirectory(async()=>{
    const p=await prepared.proof();await probeDirectory(specs['fbmn-control'].origin,p,{key});return p;
   });
   const resolverVersion=await advanceResolver({sdk,PreBuilt,resolver:resolverRole,prepared,raw:directoryRaw,record:directoryRecord,variable,recheck,checkHistory,readReceiptAfterWrite,legacyProof:cfg,source:env.GITHUB_SHA});
-  await probeDirectory(resolverRole.origin,await prepared.proof(),{independent:true});
-  console.log('FBMN independent directory live '+JSON.stringify({sourceSha:env.GITHUB_SHA,resolverVersion,instances:proof.instances,active:proof.codes.length,denied:proof.denied.length}));
+  if(proof){
+   await probeDirectory(resolverRole.origin,await prepared.proof(),{independent:true});
+   console.log('FBMN independent directory live '+JSON.stringify({sourceSha:env.GITHUB_SHA,resolverVersion,instances:proof.instances,active:proof.codes.length,denied:proof.denied.length}));
+  }else{
+   // Routine Control deploys must work even if every NPP is paused.
+   await probeDirectory(resolverRole.origin,{codes:[],denied:[]},{independent:true});
+   console.log('FBMN independent Resolver retained '+resolverVersion);
+  }
   need(await verifyMissingResolver(roles['fbmn-resolver'].origin,requestStatus,sleep,
    result=>console.log('FBMN Resolver negative probe '+JSON.stringify(result))),'rollout_resolver');
   if(!controlOnly){
