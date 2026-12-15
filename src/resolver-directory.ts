@@ -67,6 +67,28 @@ export class ResolverDirectory{
     await this.ready();
     await this.db.execute({sql:"INSERT INTO resolver_routes(instance_id,version,fenced,route_revision,route_state) VALUES(?,1,1,0,'PENDING') ON CONFLICT(instance_id) DO UPDATE SET version=version+1,fenced=1",args:[instanceId(id)]});
   }
+  // Explicit revoke/rotate is irreversible in the directory, even if the
+  // Registry commit is uncertain. Record the retirement and fence atomically.
+  // A failed Registry mutation may require a fresh code; never revive this one.
+  async retireAndFence(id:string,retired:{code:string;revision:number}){
+    id=instanceId(id);const c=code(retired.code),revision=integer(retired.revision);
+    await this.ready();
+    const tx=await this.db.transaction("write");
+    try{
+      const old=decode((await tx.execute({sql:select+" WHERE instance_id=?",args:[id]})).rows[0]);
+      const retire=async(value:string,rev:number)=>{
+        const claimed=(await tx.execute({sql:"SELECT instance_id FROM resolver_routes WHERE route_code=?",args:[value]})).rows[0];
+        if(claimed&&claimed.instance_id!==id)throw new RouteHistoryConflict();
+        await tx.execute({sql:"INSERT INTO resolver_retired_codes(code,instance_id,route_revision) VALUES(?,?,?) ON CONFLICT(code) DO NOTHING",args:[value,id,rev]});
+        const row=(await tx.execute({sql:"SELECT instance_id,route_revision FROM resolver_retired_codes WHERE code=?",args:[value]})).rows[0];
+        if(!row||row.instance_id!==id||row.route_revision!==rev)throw new RouteHistoryConflict();
+      };
+      await retire(c,revision);
+      if(old?.snapshot.code&&old.snapshot.code!==c)await retire(old.snapshot.code,old.snapshot.revision);
+      await tx.execute({sql:"INSERT INTO resolver_routes(instance_id,version,fenced,route_revision,route_state) VALUES(?,1,1,0,'PENDING') ON CONFLICT(instance_id) DO UPDATE SET version=version+1,fenced=1",args:[id]});
+      await tx.commit();
+    }finally{tx.close();}
+  }
   async publish(raw:DirectorySnapshot,expectedVersion:number){
     const s=normalize(raw);integer(expectedVersion,0);
     await this.ready();

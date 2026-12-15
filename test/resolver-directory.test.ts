@@ -41,7 +41,11 @@ test("Persistent independent Resolver: two NPPs, restart, CAS, fence, pause/resu
     assert.equal((await post("AAA")).status,404);
     assert.equal(await d.publish(a,3),4);
     assert.equal((await post("AAA")).status,200);
-    await d.fence("npp-a");
+    // Simulate a crash after the irreversible fence but before Registry publication,
+    // then restoring an ACTIVE Registry snapshot. The code must stay retired.
+    await d.retireAndFence("npp-a",{code:"AAA",revision:1});
+    assert.equal((await post("AAA")).status,404);
+    await assert.rejects(d.publish(a,5),status(409));
     const revoked:DirectorySnapshot={...paused,state:"REVOKED"};
     assert.equal(await d.publish(revoked,5),6);
     await assert.rejects(d.publish(a,6),status(409));

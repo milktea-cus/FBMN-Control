@@ -10,6 +10,7 @@ import {instanceId,checkedOrigin,readyInventory,missing,conflict} from "./valida
 export class RouteProjection{
   constructor(readonly db:PrismaClient,readonly directory:ResolverDirectory){}
   fence(id:string){return this.directory.fence(id);}
+  retireAndFence(id:string,retired:{code:string;revision:number}){return this.directory.retireAndFence(id,retired);}
   async reconcile(id:string){
     instanceId(id);
     await this.directory.ready();
@@ -49,6 +50,15 @@ export class RouteProjection{
     // Do not keep their public routes active after bootstrap.
     const ids=new Set(rows.map(row=>row.id));
     const retained=(await this.directory.db.execute('SELECT instance_id,fenced FROM resolver_routes')).rows;
-    for(const row of retained)if(!ids.has(instanceId(row.instance_id))&&row.fenced!==1)await this.directory.fence(instanceId(row.instance_id));
+    for(const row of retained){
+      const id=instanceId(row.instance_id);
+      if(ids.has(id)||row.fenced===1)continue;
+      await this.db.$transaction(async tx=>{
+        // A write statement acquires the same lock even when no row matches.
+        // Bootstrap can run after listen; do not use the stale list as authority.
+        const found=await tx.$executeRawUnsafe('UPDATE "Instance" SET "verifiedAt"="verifiedAt" WHERE "id"=?',id);
+        if(found===0)await this.directory.fence(id);
+      },{timeout:10000});
+    }
   }
 }

@@ -175,6 +175,9 @@ export class Connector {
       }
       throw invalid();
     },{timeout:10000});
+    // A queued command already fenced the route before committing. Do not
+    // wait for optional directory reads/reconciliation to deliver it.
+    if("command" in result&&result.command!==null)return v2?{...result,invitationSnapshot:null}:result;
     // A post-commit projection failure must not hide a valid Registry response.
     // Pre-commit authority fences above remain mandatory; never bypass them.
     let invitationSnapshot=null;
