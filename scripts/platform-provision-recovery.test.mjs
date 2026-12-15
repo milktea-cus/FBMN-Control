@@ -25,6 +25,7 @@ test('wrong configuration is refused before the packaged runtime is even importe
  const dir=mkdtempSync(join(tmpdir(),'fbmn-guard-'));
  try{
   writeFileSync(join(dir,'provision.mjs'),readFileSync(new URL('./platform-runtime-proof.mjs',import.meta.url)));
+  writeFileSync(join(dir,'resolver-directory-proof.mjs'),readFileSync(new URL('./resolver-directory-proof.mjs',import.meta.url)));
   writeFileSync(join(dir,'provision-config.json'),JSON.stringify(proof));
   writeFileSync(join(dir,'index.mjs'),"import{writeFileSync}from'node:fs';writeFileSync(new URL('./runtime-started',import.meta.url),'yes');");
   const run=env=>spawnSync(process.execPath,[join(dir,'provision.mjs')],{env,encoding:'utf8',timeout:5000});

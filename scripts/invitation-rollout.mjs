@@ -17,6 +17,7 @@ import {provider as catalogProvider} from './order-catalog-import.mjs';
 import {createRequire} from 'node:module';
 import {verifyLiveApiService} from './production-api-service.mjs';
 import {stopOwnedVersion} from './first-schema-cleanup.mjs';
+import {receiptName as directoryReceiptName,directoryReceipt,prepareDirectory,waitDirectory,probeDirectory,advanceResolver} from './resolver-directory-rollout.mjs';
 import {verifyRoleReceipt,roles,probe as controlProbe,requestStatus} from './control-activate.mjs';
 import {verifyActivationReceipt} from './order-upgrade-receipt.mjs';
 import {probe as orderProbe,routeProbe,firstTick} from './order-upgrade.mjs';
@@ -210,6 +211,8 @@ async function main(env){
   need(compared.status==='ahead'&&compared.merge_base_commit?.sha===record.previousSourceSha,'rollout_ancestry');
  }
  const cfg=verifyRoleReceipt(await variable('FBMN_PLATFORM_ROLES_RECEIPT'),key);
+ const resolverRole=roles['fbmn-resolver'],directoryRaw=await variable(directoryReceiptName);
+ const directoryRecord=directoryReceipt(directoryRaw,env.GITHUB_SHA,resolverRole.deploymentId);
  const root=join(env.RUNNER_TEMP,'invitation-control');
  const specs={
   'fbmn-control':{source:env.GITHUB_SHA,oldSource:controlOnly?record.previousSourceSha:controlOld.sourceSha,
@@ -235,7 +238,13 @@ async function main(env){
  const sdk=new ComputeClient(createManagementApiClient({token:pt}));
  async function app(id){const r=await sdk.showApp({appId:id});need(r.isOk(),'rollout_provider');return r.value;}
  for(const [name,t] of Object.entries(roles)){
-  verifyLiveApiService(await app(t.serviceId),{id:t.serviceId,projectId:t.projectId,name,region:'ap-southeast-1'},{id:t.deploymentId,origin:t.origin});
+  const a=await app(t.serviceId),id=a.latestDeploymentId;
+  if(name==='fbmn-resolver'){
+   const h=await sdk.listDeployments({appId:t.serviceId});need(h.isOk(),'rollout_directory_service');
+   checkHistory(h.value,id,t.serviceId,t.deploymentId,directoryRecord.resolverCandidate);
+   if(directoryRecord.completed)need(id===directoryRecord.resolverCandidate,'rollout_directory_service');
+  }else need(id===t.deploymentId,'rollout_role_health');
+  verifyLiveApiService(a,{id:t.serviceId,projectId:t.projectId,name,region:'ap-southeast-1'},{id,origin:t.origin});
   need((await requestStatus(t.origin,'/health')).status===200,'rollout_role_health');
  }
  const temp=mkdtempSync(join(tmpdir(),'fbmn-invitation-rollout-'));
@@ -243,8 +252,8 @@ async function main(env){
   mkdirSync(join(temp,'home'));
   const child={PATH:env.PATH,HOME:join(temp,'home'),TMPDIR:temp,CI:'true',NO_COLOR:'1',
    PRISMA_SERVICE_TOKEN:pt,PRISMA_WORKSPACE_ID:workspace};
-  const cli=platformCliPath(root),read=(args,phase)=>cliResult(spawnSync('bun',[cli,...args],
-   {cwd:temp,env:child,encoding:'utf8',timeout:90000,maxBuffer:4*1024*1024}),phase);
+  const cli=platformCliPath(root),call=(args,extra={})=>spawnSync('bun',[cli,...args],{cwd:temp,env:{...child,...extra},encoding:'utf8',timeout:90000,maxBuffer:4*1024*1024}),read=(args,phase)=>cliResult(call(args),phase);
+  const mutate=(args,extra)=>need(call(args,extra).status===0,'rollout_directory_variable_write');
   for(const name of names){
    const t=specs[name],pin=pinFor(name);
    t.project=verifyProject(read(['project','list','--json'],'projects'),name);
@@ -304,6 +313,7 @@ async function main(env){
    const t=specs[name],live=await current(name);
    await probe(name,t.origin,live,live===t.previous?t.oldSource:t.source,controlOnly||orderOnly||live!==t.previous);
   }
+  const prepared=await prepareDirectory({env,temp,root,read,mutate,controlProject:specs['fbmn-control'].project,resolver:resolverRole,recheck,initialCutover:!directoryRecord.completed});
   async function advance(name){
    const t=specs[name],id=t.service.id;
    let live=await current(name),candidate=record[t.field];
@@ -329,7 +339,7 @@ async function main(env){
     if(!candidate){
      await recheck();need(await current(name)===t.previous,'rollout_predecessor');
      if(name==='fbmn-control'){
-      writeFileSync(join(t.appPath,'control-activation.json'),JSON.stringify({mode:'business',sourceSha:t.source,...cfg}),{mode:0o600});
+      writeFileSync(join(t.appPath,'control-activation.json'),JSON.stringify({mode:'business',sourceSha:t.source,...cfg,directoryProof:prepared.writerProof}),{mode:0o600});
      }else{
       const boot=new URL('./order-handoff-boot.mjs',import.meta.url);
       const proof=JSON.stringify(makeHandoffProof('business',t.source,wanted));
@@ -382,12 +392,31 @@ async function main(env){
    }
    live=await current(name);need(live===record[t.field],'rollout_live');
    await probe(name,t.origin,live,t.source,true);
+   if(name==='fbmn-control'){
+    const p=await requestStatus(t.origin,'/api/v1/commissioning');
+    need(p.status===200&&p.value?.resolverDirectory===true,'rollout_directory_writer_mode');
+   }
    await recheck();need(await current(name)===live,'rollout_live');
    await stopOwnedVersion(sdk,t.previous,id,{expectedLive:live});
    need(await current(name)===live,'rollout_live');
    console.log('FBMN invitation '+name+' live '+JSON.stringify({sourceSha:t.source,version:live,serviceId:id}));
   }
   if(!orderOnly)await advance('fbmn-control');
+  // The exact predecessor writer has stopped. Prove the committed Registry
+  // and directory before directing independent Resolver traffic to it.
+  const proof=directoryRecord.completed?null:await waitDirectory(async()=>{
+   const p=await prepared.proof();await probeDirectory(specs['fbmn-control'].origin,p,{key});return p;
+  });
+  const resolverVersion=await advanceResolver({sdk,PreBuilt,resolver:resolverRole,prepared,raw:directoryRaw,record:directoryRecord,variable,recheck,checkHistory,readReceiptAfterWrite,legacyProof:cfg,source:env.GITHUB_SHA});
+  if(proof){
+   // advanceResolver already verified the final census and live probes before
+   // marking the cutover completed. Do not repeat a gating proof afterward.
+   console.log('FBMN independent directory live '+JSON.stringify({sourceSha:env.GITHUB_SHA,resolverVersion,instances:proof.instances,active:proof.codes.length,denied:proof.denied.length}));
+  }else{
+   // Routine Control deploys must work even if every NPP is paused.
+   await probeDirectory(resolverRole.origin,{codes:[],denied:[]},{independent:true});
+   console.log('FBMN independent Resolver retained '+resolverVersion);
+  }
   need(await verifyMissingResolver(roles['fbmn-resolver'].origin,requestStatus,sleep,
    result=>console.log('FBMN Resolver negative probe '+JSON.stringify(result))),'rollout_resolver');
   if(!controlOnly){

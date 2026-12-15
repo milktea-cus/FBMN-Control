@@ -37,12 +37,13 @@ node --input-type=module -e 'import {readFileSync,writeFileSync} from "node:fs";
 # normal entrypoint can touch a DB or FCM. This wrapper is part of the CI archive.
 for role in resolver relay; do
  cp "$shared/platform-runtime-proof.mjs" "$out/$role/provision.mjs"
+ cp "$shared/resolver-directory-proof.mjs" "$out/$role/"
  if env -i PATH="$PATH" HOME="$RUNNER_TEMP" bun "$out/$role/provision.mjs" >"$RUNNER_TEMP/fbmn-role-proof-smoke.log" 2>&1; then
   echo "Role without a configuration proof unexpectedly ran"; exit 1
  fi
  grep -Fx 'FBMN_ROLE_CONFIGURATION_REFUSED' "$RUNNER_TEMP/fbmn-role-proof-smoke.log"
 done
-cp "$shared/control-activation-boot.mjs" "$out/"
+cp "$shared/control-activation-boot.mjs" "$shared/resolver-directory-proof.mjs" "$out/"
 fi
 cp "$plan" "$out/plan.json"
 # Keep the generated client/WASM/runtime package files intact; Bun runs this
