@@ -72,6 +72,29 @@ export function variableNames(raw,role){
  }
  return names;
 }
+// A successful write statement with the reader must never count as proof.
+// libSQL can report authorization failures as SQLITE_PERM, a Forbidden error,
+// or an explicit lack of write permission (rather than SQLITE_AUTH).
+export function isReaderWriteDenied(error){
+ const code=String(error?.code??'').toUpperCase();
+ const message=String(error?.message??'');
+ return /^(?:SQLITE_AUTH|SQLITE_READONLY(?:_[A-Z]+)?|SQLITE_PERM|AUTHORIZATION_DENIED|NOT_AUTHORIZED|PERMISSION_DENIED|FORBIDDEN)$/.test(code)||
+ /not authorized to execute query|authorization forbidden|authorization denied|attempt to write a read.?only database|permission denied|(?:doesn't(?: not)?|does not|do not) have (?:write|full.?access) permission|write (?:access |operations? |statements? )?(?:is |are )?not (?:allowed|permitted)|read.?only (?:token|connection|database)/i.test(message);
+}
+export async function proveReaderScope(writer,reader,verify){
+ await verify(writer);await verify(reader);
+ const sql='UPDATE resolver_routes SET version=version WHERE 0';
+ await writer.execute(sql);
+ try{await reader.execute(sql);}
+ catch(error){
+  if(!isReaderWriteDenied(error)){
+   // Only a fixed, non-secret category is logged; never dump provider errors.
+   throw Error('rollout_directory_reader_scope_unclassified_denial');
+  }
+  await verify(reader);return;
+ }
+ throw Error('rollout_directory_reader_scope_write_allowed');
+}
 export async function prepareDirectory({env,temp,root,read,mutate,controlProject,resolver,recheck,initialCutover=true}){
  await recheck();
  verifyDatabase(await json(turso+'/databases/fbmn-resolver',env.FBMN_TURSO_PLATFORM_TOKEN),'fbmn-resolver',databaseId,directoryUrl);
@@ -94,12 +117,7 @@ export async function prepareDirectory({env,temp,root,read,mutate,controlProject
  const wd=open(writer),rd=open(reader);
  try{
   await verify(wd);await verify(rd);
-  // Zero-row update checks capability without mutating business data.
-  await wd.execute('UPDATE resolver_routes SET version=version WHERE 0');
-  let denied=false;
-  try{await rd.execute('UPDATE resolver_routes SET version=version WHERE 0');}
-  catch(e){denied=/AUTH|READONLY|PERMISSION/.test(String(e?.code??'').toUpperCase())||/not authorized|read.?only|permission denied|not permitted/i.test(String(e?.message??''));}
-  need(denied,'rollout_directory_reader_scope');await verify(rd);
+  await proveReaderScope(wd,rd,verify);
  }finally{wd.close();rd.close();}
  for(const [id,role,token] of [[controlProject,'writer',writer],[project,'reader',reader]]){
   await recheck();const before=vars(id,role);
