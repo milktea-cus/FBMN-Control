@@ -179,6 +179,13 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     assert.ok("invitationSnapshot" in v2&&v2.invitationSnapshot);
     assert.deepEqual(v2.invitationSnapshot.invite,activeInvite);
     assert.equal(v2.invitationSnapshot.ownerId,own.id);
+    // Simulate a committed Registry change with a lost directory publication.
+    await directory.fence(aa.id);
+    assert.equal((await directory.get(aa.id))?.fenced,true);
+    const repaired=await call(aa,"sync-v2",syncBody);
+    assert.ok("invitationSnapshot" in repaired&&repaired.invitationSnapshot);
+    assert.deepEqual(repaired.invitationSnapshot.invite,activeInvite);
+    assert.equal((await directory.get(aa.id))?.fenced,false);
     // The preceding sync checks deliberately advanced the fake clock.
     // Re-anchor to the real clock for the Resolver's strict one-hour
     // expiry validation; do not loosen the production validation.
@@ -256,6 +263,19 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(resolve(a.route.code),expect(404));
     assert.equal((await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}})).state,"REVOKED");
     assert.equal((await registry.detail(bb.id)).actualPaused,true);
+    // Simulate a Registry restore to before the already published rotation.
+    // Bootstrap must preserve the directory watermark and keep other NPPs available.
+    const latest=await db.routeCode.findFirstOrThrow({where:{instanceId:aa.id},orderBy:{revision:"desc"}});
+    await db.routeCode.delete({where:{code:latest.code}});
+    await db.routeCode.update({where:{code:beforeRotate.code},data:{state:"ACTIVE"}});
+    await projection.bootstrap();
+    assert.equal((await directory.get(aa.id))?.fenced,true);
+    assert.equal((await directory.get(bb.id))?.fenced,false);
+    await assert.rejects(resolve(beforeRotate.code),expect(404));
+    const recovered=await route(aa.id,"ROTATE");
+    assert.ok("revision" in recovered&&recovered.revision>latest.revision);
+    assert.equal((await directory.get(aa.id))?.fenced,false);
+    await assert.rejects(resolve(beforeRotate.code),expect(404));
   }finally{
     if(resolver)await close(resolver);if(control)await close(control);
     directoryClient.close();await db.$disconnect();rmSync(dir,{recursive:true,force:true});

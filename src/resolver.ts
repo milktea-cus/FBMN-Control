@@ -29,7 +29,15 @@ export function resolverService(controlOrigin:string,resolverSecret:string,trans
     if(req.method!=="POST"||path!=="/api/v1/resolve"||bearer!==undefined)throw missing();
     const b=object(body);exact(b,["code","protocolVersion"]);
     if(b.protocolVersion!==1||typeof b.code!=="string"||!/^[A-Z0-9][A-Z0-9_-]{2,47}$/.test(b.code))throw invalid();
-    if(directory)return directory.resolve(b);
+    if(directory){
+      // Bound client-visible latency; never fall back to the Control API.
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{return await Promise.race([directory.resolve(b),new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(new Fault(503,"resolver_unavailable")),5000);
+      })]);}
+      catch(error){if(error instanceof Fault&&error.status===404)throw error;throw new Fault(503,"resolver_unavailable");}
+      finally{if(timer!==undefined)clearTimeout(timer);}
+    }
     let response:Response;
     try{response=await transport(controlOrigin+"/internal/v1/resolve",{
       method:"POST",headers:{Authorization:"Bearer "+resolverSecret,"Content-Type":"application/json",Accept:"application/json"},

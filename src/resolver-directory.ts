@@ -1,5 +1,5 @@
 import type {Client} from "@libsql/client" with {"resolution-mode":"import"};
-import {code,instanceId,integer,string,object,exact,checkedOrigin,publicLogo,identifier,digest,conflict,invalid,missing} from "./validation";
+import {code,instanceId,integer,string,object,exact,checkedOrigin,publicLogo,identifier,digest,conflict,invalid,missing,Fault} from "./validation";
 
 // This database contains only the public route projection and opaque Owner
 // bindings. It is neither the Control registry nor any NPP/Relay database.
@@ -46,6 +46,8 @@ function decode(raw:unknown):Stored|null{
   return {version:integer(r.version),fenced:r.fenced===1,snapshot};
 }
 const select="SELECT instance_id,version,fenced,route_revision,route_code,route_state,route_json,owner_key FROM resolver_routes";
+// History conflicts cannot be repaired by retrying the same Registry snapshot.
+export class RouteHistoryConflict extends Fault{constructor(){super(409,"state_conflict");}}
 export class ResolverDirectory{
   constructor(readonly db:Client){}
   async get(id:string){
@@ -67,14 +69,14 @@ export class ResolverDirectory{
         const p=old.snapshot;
         if(s.revision<p.revision||s.revision===p.revision&&(s.code!==p.code||
           p.state==="REVOKED"&&s.state!=="REVOKED"||p.state==="ACTIVE"&&s.state==="PENDING")||
-          s.revision>p.revision&&s.code===p.code)throw conflict();
+          s.revision>p.revision&&s.code===p.code)throw new RouteHistoryConflict();
         if(!old.fenced&&JSON.stringify(p)===JSON.stringify(s)){await tx.commit();return old.version;}
       }
       // Persist tombstones even when the current code rotates. Neither an old
       // snapshot nor a different tenant can reintroduce a retired code.
       if(s.code){
         const retired=(await tx.execute({sql:"SELECT instance_id,route_revision FROM resolver_retired_codes WHERE code=?",args:[s.code]})).rows[0];
-        if(retired&&(retired.instance_id!==s.instanceId||retired.route_revision!==s.revision||s.state!=="REVOKED"))throw conflict();
+        if(retired&&(retired.instance_id!==s.instanceId||retired.route_revision!==s.revision||s.state!=="REVOKED"))throw new RouteHistoryConflict();
       }
       const retire=async(c:string,revision:number)=>{
         await tx.execute({sql:"INSERT INTO resolver_retired_codes(code,instance_id,route_revision) VALUES(?,?,?) ON CONFLICT(code) DO NOTHING",args:[c,s.instanceId,revision]});
@@ -83,6 +85,10 @@ export class ResolverDirectory{
       };
       if(old?.snapshot.code&&old.snapshot.code!==s.code)await retire(old.snapshot.code,old.snapshot.revision);
       if(s.code&&s.state==="REVOKED")await retire(s.code,s.revision);
+      if(s.code){
+        const existing=(await tx.execute({sql:"SELECT instance_id FROM resolver_routes WHERE route_code=?",args:[s.code]})).rows[0];
+        if(existing&&existing.instance_id!==s.instanceId)throw new RouteHistoryConflict();
+      }
       const next=integer(expectedVersion+1),payload=s.route?JSON.stringify(s.route):null;
       const args=[next,s.revision,s.code,s.state,payload,s.ownerKey,s.instanceId];
       const result=old?await tx.execute({sql:"UPDATE resolver_routes SET version=?,fenced=0,route_revision=?,route_code=?,route_state=?,route_json=?,owner_key=? WHERE instance_id=? AND version=?",args:[...args,expectedVersion]}):

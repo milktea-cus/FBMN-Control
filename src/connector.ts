@@ -19,7 +19,7 @@ export class Connector {
     const id=instanceId(b.instanceId),requestId=identifier(b.requestId),credentialId=identifier(b.credentialId),generation=integer(b.generation);
     const auth=secret(bearer),now=this.clock();
     const header={protocolVersion:1,instanceId:id,requestId,credentialId,generation};
-    let reconcile=false;
+    let reconcile=false,lightSync=false;
     let snapshotOwner:string|null=null;
     const result=await this.db.$transaction(async tx=>{
       const n=await tx.instance.findUnique({where:{id}});
@@ -122,6 +122,7 @@ export class Connector {
             JSON.stringify(actual)!==JSON.stringify(previous)||JSON.stringify(pending)!==JSON.stringify(pendingOwner(n)))
             return {...header,ok:true,needsHeartbeat:true,command:null};
           await tx.instance.update({where:{id},data:{lastHeartbeat:now}});
+          lightSync=true;
           return {...header,ok:true,needsHeartbeat:false,command:await nextCommand(n.cursor)};
         }
         const first=!n.lastHeartbeat&&n.cursor===0;
@@ -174,7 +175,7 @@ export class Connector {
       }
       throw invalid();
     },{timeout:10000});
-    if(reconcile)await this.projection?.reconcile(id);
+    if(this.projection&&(reconcile||lightSync&&(await this.projection.directory.get(id))?.fenced))await this.projection.reconcile(id);
     if(v2)return {...result,invitationSnapshot:"needsHeartbeat" in result&&result.needsHeartbeat===false?
       await this.projection!.directory.invitation(id,snapshotOwner,linkOrigin!):null};
     return result;

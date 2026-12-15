@@ -1,6 +1,6 @@
 import type {PrismaClient} from "@prisma/client";
 import {expected,owner,pendingOwner,getInstance} from "./registry";
-import {ResolverDirectory,ownerBinding,type DirectorySnapshot,type PublicRoute} from "./resolver-directory";
+import {ResolverDirectory,RouteHistoryConflict,ownerBinding,type DirectorySnapshot,type PublicRoute} from "./resolver-directory";
 import {instanceId,checkedOrigin,readyInventory,missing,conflict} from "./validation";
 
 // All authority changes acquire the Control DB write lock by doing their
@@ -12,10 +12,10 @@ export class RouteProjection{
   fence(id:string){return this.directory.fence(id);}
   async reconcile(id:string){
     instanceId(id);
-    await this.db.$transaction(async tx=>{
+    return this.db.$transaction(async tx=>{
       const locked=await tx.$executeRawUnsafe('UPDATE "Instance" SET "verifiedAt"="verifiedAt" WHERE "id"=?',id);
       if(locked!==1)throw missing();
-      const version=(await this.directory.get(id))?.version??0;
+      const stored=await this.directory.get(id),version=stored?.version??0;
       const n=await getInstance(tx,id),latest=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
       if(!latest||!["PENDING","ACTIVE","REVOKED"].includes(latest.state))throw conflict();
       const actual=owner(n),pending=await tx.command.findFirst({where:{instanceId:id,status:"PENDING"},select:{id:true}});
@@ -28,12 +28,25 @@ export class RouteProjection{
       }
       const snapshot:DirectorySnapshot={instanceId:id,revision:latest.revision,code:latest.code,
         state:latest.state as DirectorySnapshot["state"],route,ownerKey:route&&actual?ownerBinding(id,actual.id):null};
-      await this.directory.publish(snapshot,version);
+      try{await this.directory.publish(snapshot,version);return true;}
+      catch(error){
+        if(!(error instanceof RouteHistoryConflict))throw error;
+        // A restored older Registry must never revive a retired code. Keep
+        // only this NPP fenced; other tenants and the management API stay up.
+        if(!stored?.fenced)await this.directory.fence(id);
+        console.warn('FBMN_RESOLVER_ROUTE_HISTORY_CONFLICT '+id);
+        return false;
+      }
     },{timeout:10000});
   }
   async bootstrap(){
     const rows=await this.db.instance.findMany({select:{id:true},orderBy:{id:"asc"},take:1001});
     if(rows.length>1000)throw conflict();
     for(const row of rows)await this.reconcile(row.id);
+    // A Registry restore can also omit instances created after the backup.
+    // Do not keep their public routes active after bootstrap.
+    const ids=new Set(rows.map(row=>row.id));
+    const retained=(await this.directory.db.execute('SELECT instance_id,fenced FROM resolver_routes')).rows;
+    for(const row of retained)if(!ids.has(instanceId(row.instance_id))&&row.fenced!==1)await this.directory.fence(instanceId(row.instance_id));
   }
 }

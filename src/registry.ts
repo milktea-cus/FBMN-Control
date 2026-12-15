@@ -178,7 +178,10 @@ export class Registry {
       if(!["ROTATE","REVOKE"].includes(action))throw invalid();
       if(current)await tx.routeCode.updateMany({where:{instanceId:id,state:{in:["PENDING","ACTIVE"]}},data:{state:"REVOKED"}});
       const last=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
-      const next=action==="ROTATE"?await tx.routeCode.create({data:{code:newCode(),instanceId:id,revision:integer((last?.revision??0)+1)}}):null;
+      // Recovery can restore a Registry older than the permanent directory.
+      // Rotate to a genuinely new code above both revision watermarks.
+      const retained=action==="ROTATE"?await this.projection?.directory.get(id):null;
+      const next=action==="ROTATE"?await tx.routeCode.create({data:{code:newCode(),instanceId:id,revision:integer(Math.max(last?.revision??0,retained?.snapshot.revision??0)+1)}}):null;
       await audit(tx,id,actor.subject,"ROUTE_"+action,{revision:next?.revision??last?.revision??0});
       await this.projection?.fence(id);
       return next?{code:next.code,state:next.state,revision:next.revision}:{state:"REVOKED"};

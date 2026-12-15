@@ -216,7 +216,7 @@ async function main(env){
   const resolved=await requestStatus(roles['fbmn-resolver'].origin,'/api/v1/resolve',{body:{code:'NO-'+randomBytes(12).toString('hex').toUpperCase(),protocolVersion:1}});
   need(resolved.status===404,'activation_resolver_handoff');
   for(const predecessor of [old.id,record.recovery])await stopOwnedVersion(sdk,predecessor,pin.serviceId,{expectedLive:record.business});
-  console.log('FBMN Control business activated '+JSON.stringify({sourceSha:env.GITHUB_SHA,origin:old.origin,serviceId:pin.serviceId,recoveryVersion:record.recovery,businessVersion:record.business,resolverHandoff:true,registrySeeded:false,orderActivated:false}));
+  console.log('FBMN Control business activated '+JSON.stringify({sourceSha:env.GITHUB_SHA,origin:old.origin,serviceId:pin.serviceId,recoveryVersion:record.recovery,businessVersion:record.business,resolverHandoff:false,resolverUnknownCodeProbe:true,registrySeeded:false,orderActivated:false}));
  }finally{rmSync(temp,{recursive:true,force:true});}
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)main(process.env).catch(e=>{

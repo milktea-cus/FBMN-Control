@@ -55,3 +55,14 @@ test("Persistent independent Resolver: two NPPs, restart, CAS, fence, pause/resu
     client.close();rmSync(dir,{recursive:true,force:true});
   }
 });
+
+test("Independent Resolver bounds a stalled lookup without calling Control",async()=>{
+ let calls=0;
+ const server=resolverService("https://control.example.com",newSecret(),async()=>{calls++;throw Error("offline");},undefined,{resolve:async()=>new Promise<never>(()=>{})});
+ await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+ try{
+  const addr=server.address();assert.ok(addr&&typeof addr!=="string");
+  const response=await fetch("http://127.0.0.1:"+addr.port+"/api/v1/resolve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:"ABC",protocolVersion:1}),signal:AbortSignal.timeout(8000)});
+  assert.equal(response.status,503);assert.equal(calls,0);
+ }finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
+});
