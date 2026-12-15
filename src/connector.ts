@@ -67,6 +67,13 @@ export class Connector {
           n.actualPaused||n.desiredPaused||n.heartbeatCursor!==n.cursor||pendingOwner(n))return {...header,ok:true,invite:null};
         const route=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
         if(!route||route.state!=="ACTIVE")return {...header,ok:true,invite:null};
+        // With independent storage configured, never distribute a link that
+        // the Resolver has already fenced or retired. Keep auth in this tx.
+        if(this.projection){
+          const snapshot=await this.projection.directory.invitation(id,ownerId,linkOrigin);
+          const invite=snapshot?.invite;
+          return {...header,ok:true,invite:invite?.code===route.code&&invite.revision===route.revision?invite:null};
+        }
         return {...header,ok:true,invite:{code:route.code,revision:route.revision,link:linkOrigin+"/npp/"+route.code}};
       }
       if(endpoint==="rotate"){
@@ -183,8 +190,15 @@ export class Connector {
     let invitationSnapshot=null;
     if(this.projection)try{
       if(reconcile||lightSync&&(await this.projection.directory.get(id))?.fenced)await this.projection.reconcile(id);
-      if(v2&&"needsHeartbeat" in result&&result.needsHeartbeat===false)
-        invitationSnapshot=await this.projection.directory.invitation(id,snapshotOwner,linkOrigin!);
+      if(v2&&"needsHeartbeat" in result&&result.needsHeartbeat===false){
+        const snapshot=await this.projection.directory.invitation(id,snapshotOwner,linkOrigin!);
+        // The directory read follows the Registry transaction. Recheck the
+        // same credential after reading so a superseded in-flight request
+        // cannot observe an invitation published after its rotation.
+        const current=await this.db.instance.findUnique({where:{id}});
+        if(current?.enrolledAt&&current.credentialId===credentialId&&current.generation===generation&&matches(auth,current.credentialHash))
+          invitationSnapshot=snapshot;
+      }
     }catch{
       console.warn("FBMN_RESOLVER_PROJECTION_UNAVAILABLE");
     }

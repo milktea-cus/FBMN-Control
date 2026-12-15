@@ -182,6 +182,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     // Simulate a committed Registry change with a lost directory publication.
     await directory.fence(aa.id);
     assert.equal((await directory.get(aa.id))?.fenced,true);
+    assert.equal((await invite(aa,own.id)).invite,null);
     // A read failure after the Registry transaction must not mask its reply.
     const get=directory.get.bind(directory);
     directory.get=async()=>{throw Error("directory unavailable");};
@@ -254,9 +255,22 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     const detail=await registry.detail(aa.id);const json=JSON.stringify(detail);
     for(const secret of [aa.secret,pa.enrollmentSecret,saved.credentialHash])assert.ok(secret&&!json.includes(secret));
     const nextId=randomUUID(),nextSecret=newSecret();
-    await call(aa,"rotate",{nextCredentialId:nextId,nextGeneration:2,nextCredential:nextSecret});
+    // Rotate the credential between the v2 authentication and its final
+    // response. The superseded request must not receive an invitation.
+    const readInvitation=directory.invitation.bind(directory);
+    directory.invitation=async(...args:Parameters<typeof readInvitation>)=>{
+      await call(aa,"rotate",{nextCredentialId:nextId,nextGeneration:2,nextCredential:nextSecret});
+      return readInvitation(...args);
+    };
+    try{
+      const stale=await call(aa,"sync-v2",syncBody);
+      assert.ok("invitationSnapshot" in stale&&stale.invitationSnapshot===null);
+    }finally{directory.invitation=readInvitation;}
     await assert.rejects(call(aa,"confirm"),expect(401));
     aa.credentialId=nextId;aa.generation=2;aa.secret=nextSecret;await call(aa,"confirm");
+    const currentPulse=await call(aa,"sync-v2",syncBody);
+    assert.ok("invitationSnapshot" in currentPulse&&currentPulse.invitationSnapshot);
+    assert.deepEqual(currentPulse.invitationSnapshot.invite,activeInvite);
     await call(bb,"confirm");
     now+=100000;
     assert.equal((await registry.detail(aa.id)).connection,"OFFLINE");
