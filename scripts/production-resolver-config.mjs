@@ -1,6 +1,7 @@
 // Resolver artifact contains only the public lookup server and its validators.
 // The stable Control API is independently pinned, not supplied by a request.
 import {createRequire} from 'node:module';
+import {directoryConfig} from './directory-config.mjs';
 const require=createRequire(import.meta.url);
 const {secret}=require('./validation.js');
 export const controlOrigin='https://rzkrr02qigc09kqiezhjf5lz.sin.prisma.build';
@@ -10,5 +11,6 @@ export function resolverConfig(env){
     (env.FBMN_CONTROL_ORIGIN!==undefined&&env.FBMN_CONTROL_ORIGIN!==controlOrigin))throw Error('resolver_role_refused');
  const playSigner=env.FBMN_CUSTOMER_PLAY_SIGNER_SHA256;
  if(playSigner!==undefined&&!/^[a-f0-9]{64}$/.test(playSigner))throw Error('play_signer_refused');
- return {origin:controlOrigin,key:secret(env.FBMN_RESOLVER_LOOKUP_KEY),...(playSigner?{playSigner}:{})};
+ const directory=directoryConfig(env);
+ return {origin:controlOrigin,key:secret(env.FBMN_RESOLVER_LOOKUP_KEY),...(playSigner?{playSigner}:{}),...(directory?{directory}:{})};
 }

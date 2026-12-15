@@ -1,4 +1,5 @@
 import type {PrismaClient,Instance} from "@prisma/client";
+import type {RouteProjection} from "./route-projection";
 import {object,exact,string,identifier,instanceId,integer,email,boolean,instant,secret,digest,matches,inventoryFor,inventoryDigest,sameTargets,invalid,conflict,denied} from "./validation";
 import {audit,commandView,expected,owner,initialOwner,pendingOwner,type Owner,type PendingOwner} from "./registry";
 
@@ -8,15 +9,19 @@ const fields:Record<string,string[]>={confirm:[],enroll:["credential","schemaVer
   sync:["schemaVersion","inventory","inventoryDigest","buildSha","apiVersion","cursor","paused","accessRevision","owner","pendingOwner"],
   "customer-invite":["ownerId"],poll:["cursor"],ack:["commandId","revision","status","errorCode"]};
 export class Connector {
-  constructor(readonly db:PrismaClient,readonly clock:()=>Date=()=>new Date()){}
+  constructor(readonly db:PrismaClient,readonly clock:()=>Date=()=>new Date(),readonly projection?:RouteProjection){}
   async call(endpoint:string,raw:unknown,bearer:string,linkOrigin?:string){
+    const v2=endpoint==="sync-v2";
+    if(v2){if(!this.projection||!linkOrigin)throw invalid();endpoint="sync";}
     if(!Object.hasOwn(fields,endpoint))throw invalid();
     const b=object(raw);exact(b,[...baseKeys,...fields[endpoint]!]);
     if(b.protocolVersion!==1)throw invalid();
     const id=instanceId(b.instanceId),requestId=identifier(b.requestId),credentialId=identifier(b.credentialId),generation=integer(b.generation);
     const auth=secret(bearer),now=this.clock();
     const header={protocolVersion:1,instanceId:id,requestId,credentialId,generation};
-    return this.db.$transaction(async tx=>{
+    let reconcile=false,lightSync=false;
+    let snapshotOwner:string|null=null;
+    const result=await this.db.$transaction(async tx=>{
       const n=await tx.instance.findUnique({where:{id}});
       if(!n)throw denied();
       if(endpoint==="enroll"){
@@ -62,6 +67,13 @@ export class Connector {
           n.actualPaused||n.desiredPaused||n.heartbeatCursor!==n.cursor||pendingOwner(n))return {...header,ok:true,invite:null};
         const route=await tx.routeCode.findFirst({where:{instanceId:id},orderBy:{revision:"desc"}});
         if(!route||route.state!=="ACTIVE")return {...header,ok:true,invite:null};
+        // With independent storage configured, never distribute a link that
+        // the Resolver has already fenced or retired. Keep auth in this tx.
+        if(this.projection){
+          const snapshot=await this.projection.directory.invitation(id,ownerId,linkOrigin);
+          const invite=snapshot?.invite;
+          return {...header,ok:true,invite:invite?.code===route.code&&invite.revision===route.revision?invite:null};
+        }
         return {...header,ok:true,invite:{code:route.code,revision:route.revision,link:linkOrigin+"/npp/"+route.code}};
       }
       if(endpoint==="rotate"){
@@ -104,6 +116,7 @@ export class Connector {
           }
         }
         const previous=owner(n);
+        snapshotOwner=actual?.id??null;
         if(!full){
           // Credit freshness only when the current authenticated inventory
           // digest attests to the same validated configuration AND that
@@ -116,6 +129,7 @@ export class Connector {
             JSON.stringify(actual)!==JSON.stringify(previous)||JSON.stringify(pending)!==JSON.stringify(pendingOwner(n)))
             return {...header,ok:true,needsHeartbeat:true,command:null};
           await tx.instance.update({where:{id},data:{lastHeartbeat:now}});
+          lightSync=true;
           return {...header,ok:true,needsHeartbeat:false,command:await nextCommand(n.cursor)};
         }
         const first=!n.lastHeartbeat&&n.cursor===0;
@@ -138,6 +152,11 @@ export class Connector {
         await tx.instance.update({where:{id},data:{observedJson:JSON.stringify(inventory),lastHeartbeat:now,buildSha:b.buildSha,
           actualPaused:paused,accessRevision,heartbeatCursor:n.cursor,ownerJson:actual?JSON.stringify(actual):null,pendingOwnerJson:pending?JSON.stringify(pending):null,
           ...(first?{initialOwnerJson:null}:{})}});
+        if(this.projection){
+          reconcile=true;
+          if(first||paused!==n.actualPaused||accessRevision!==n.accessRevision||n.heartbeatCursor!==n.cursor||
+            JSON.stringify(actual)!==JSON.stringify(previous)||JSON.stringify(pending)!==JSON.stringify(pendingOwner(n)))await this.projection.fence(id);
+        }
         if(endpoint==="sync")return {...header,ok:true,needsHeartbeat:false,command:await nextCommand(n.cursor)};
         return {...header,ok:true};
       }
@@ -158,9 +177,31 @@ export class Connector {
         if(moved.count!==1)throw conflict();
         await tx.command.update({where:{id:commandId},data:{status,errorCode,ackAt:now}});
         await audit(tx,id,"connector","COMMAND_ACK",{commandId,revision,status,errorCode});
+        if(this.projection){await this.projection.fence(id);reconcile=true;}
         return {...header,ok:true};
       }
       throw invalid();
-    });
+    },{timeout:10000});
+    // A queued command already fenced the route before committing. Do not
+    // wait for optional directory reads/reconciliation to deliver it.
+    if("command" in result&&result.command!==null)return v2?{...result,invitationSnapshot:null}:result;
+    // A post-commit projection failure must not hide a valid Registry response.
+    // Pre-commit authority fences above remain mandatory; never bypass them.
+    let invitationSnapshot=null;
+    if(this.projection)try{
+      if(reconcile||lightSync&&(await this.projection.directory.get(id))?.fenced)await this.projection.reconcile(id);
+      if(v2&&"needsHeartbeat" in result&&result.needsHeartbeat===false){
+        const snapshot=await this.projection.directory.invitation(id,snapshotOwner,linkOrigin!);
+        // The directory read follows the Registry transaction. Recheck the
+        // same credential after reading so a superseded in-flight request
+        // cannot observe an invitation published after its rotation.
+        const current=await this.db.instance.findUnique({where:{id}});
+        if(current?.enrolledAt&&current.credentialId===credentialId&&current.generation===generation&&matches(auth,current.credentialHash))
+          invitationSnapshot=snapshot;
+      }
+    }catch{
+      console.warn("FBMN_RESOLVER_PROJECTION_UNAVAILABLE");
+    }
+    return v2?{...result,invitationSnapshot}:result;
   }
 }

@@ -32,3 +32,6 @@ For disaster recovery in LOT 06E:
 - Do not activate copied routes or reset a generation to repair a mismatch. Keep the restored service stopped until the exact target and reconciliation are verified. Where the protected credential state cannot be recovered, perform an explicit NPP re-enrollment/recovery procedure and revoke old authority; never manufacture success from heartbeat metadata.
 
 No production backup has been taken by this CI test. Provider backup configuration and the real restore drill remain LOT 06E work.
+
+
+**Issue #62 supersedes the old routing shutdown assumption.** After independent Resolver cutover, read-only or stopped Control alone does not prevent new bindings. Before a restore requiring routing shutdown, stop Resolver lookup and verify formerly active codes cannot be resolved; stop Control writers before restoring. Do not treat a transient projection fence as a maintenance lock while sync can clear it. Preserve newest directory/tombstones; do not overwrite them from an older Registry backup. For a historical conflict, reconcile the affected NPP's authority and rotate to a new pending code above both watermarks; other NPPs need not be stopped. See `issue-62-resolver-directory.md` for cutover and recovery proof.

@@ -1,4 +1,5 @@
 import {server,limitedJson} from "./http";
+import type {ResolverDirectory} from "./resolver-directory";
 import {Fault,object,exact,instanceId,integer,string,secret,missing,invalid,checkedOrigin,publicLogo} from "./validation";
 
 const playPackage="vn.fbmn.order";
@@ -20,7 +21,7 @@ export function invitationPage(path:string,playSigner?:string){
   // and confirm its NPP through the authenticated upstream lookup.
   return {contentType:"text/html; charset=utf-8",body:'<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FBMN Order</title><style>body{font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:1.25rem;color:#281d42;background:#faf8ff}h1{color:#6136a1}code{display:block;font-size:1.35rem;overflow-wrap:anywhere;padding:1rem;background:white;border:1px solid #ded6ee;border-radius:.7rem}a{display:inline-block;margin-top:1rem;color:#6136a1;font-weight:bold}</style><h1>FBMN Order</h1><p>Mã mời nhà phân phối:</p><code>'+match[1]+'</code><p>Mở ứng dụng FBMN Order và nhập mã này. Ứng dụng sẽ xác minh nhà phân phối trước khi đăng nhập.</p><a href="'+playLink+'" rel="noreferrer">FBMN Order trên Google Play</a><p>Liên kết Google Play chỉ sử dụng được khi ứng dụng đã phát hành.</p></html>'};
 }
-export function resolverService(controlOrigin:string,resolverSecret:string,transport:typeof fetch=fetch,playSigner?:string){
+export function resolverService(controlOrigin:string,resolverSecret:string,transport:typeof fetch=fetch,playSigner?:string,directory?:Pick<ResolverDirectory,"resolve">){
   checkedOrigin(controlOrigin);secret(resolverSecret);
   if(playSigner!==undefined&&!/^[a-f0-9]{64}$/.test(playSigner))throw invalid();
   return server(async(req,path,body,bearer)=>{
@@ -28,6 +29,15 @@ export function resolverService(controlOrigin:string,resolverSecret:string,trans
     if(req.method!=="POST"||path!=="/api/v1/resolve"||bearer!==undefined)throw missing();
     const b=object(body);exact(b,["code","protocolVersion"]);
     if(b.protocolVersion!==1||typeof b.code!=="string"||!/^[A-Z0-9][A-Z0-9_-]{2,47}$/.test(b.code))throw invalid();
+    if(directory){
+      // Bound client-visible latency; never fall back to the Control API.
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      try{return await Promise.race([directory.resolve(b),new Promise<never>((_,reject)=>{
+        timer=setTimeout(()=>reject(new Fault(503,"resolver_unavailable")),5000);
+      })]);}
+      catch(error){if(error instanceof Fault&&error.status===404)throw error;throw new Fault(503,"resolver_unavailable");}
+      finally{if(timer!==undefined)clearTimeout(timer);}
+    }
     let response:Response;
     try{response=await transport(controlOrigin+"/internal/v1/resolve",{
       method:"POST",headers:{Authorization:"Bearer "+resolverSecret,"Content-Type":"application/json",Accept:"application/json"},

@@ -10,6 +10,8 @@ import {spawnSync} from "node:child_process";
 import {createDb} from "../src/db";
 import {Registry} from "../src/registry";
 import {Connector} from "../src/connector";
+import {ResolverDirectory,directorySchema,verifyDirectory} from "../src/resolver-directory";
+import {RouteProjection} from "../src/route-projection";
 import {AdminAuth} from "../src/admin-auth";
 import {controlService,resolverService} from "../src/service";
 import {server} from "../src/http";
@@ -37,7 +39,12 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
   const migration=spawnSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},encoding:"utf8"});
   assert.equal(migration.status,0,migration.stderr);
   const db=createDb(url);
-  let now=Date.now()-1200002,registry=new Registry(db,"https://links.example.com",()=>new Date(now)),connector=new Connector(db,()=>new Date(now));
+  const {createClient}=await import("@libsql/client");
+  const directoryClient=createClient({url:"file:"+join(dir,"directory.db")});
+  for(const ddl of directorySchema)await directoryClient.execute(ddl);
+  await verifyDirectory(directoryClient);
+  const directory=new ResolverDirectory(directoryClient),projection=new RouteProjection(db,directory);
+  let now=Date.now()-1200002,registry=new Registry(db,"https://links.example.com",()=>new Date(now),projection),connector=new Connector(db,()=>new Date(now),projection);
   const aa={id:"npp-a",credentialId:randomUUID(),generation:1,secret:newSecret()},bb={id:"npp-b",credentialId:randomUUID(),generation:1,secret:newSecret()};
   const envelope=(n:typeof aa,extra:object={})=>({protocolVersion:1,instanceId:n.id,requestId:randomUUID(),credentialId:n.credentialId,generation:n.generation,...extra});
   const call=(n:typeof aa,endpoint:string,extra:object={},secret=n.secret)=>connector.call(endpoint,envelope(n,extra),secret,registry.linkOrigin);
@@ -168,6 +175,27 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(call(bb,"sync",syncBody,aa.secret),expect(401));
     const fullSync=await call(aa,"sync",{...syncBody,inventory:inventory(aa.id)});
     assert.ok("needsHeartbeat" in fullSync&&fullSync.needsHeartbeat===false&&fullSync.command===null);
+    const v2=await call(aa,"sync-v2",syncBody);
+    assert.ok("invitationSnapshot" in v2&&v2.invitationSnapshot);
+    assert.deepEqual(v2.invitationSnapshot.invite,activeInvite);
+    assert.equal(v2.invitationSnapshot.ownerId,own.id);
+    // Simulate a committed Registry change with a lost directory publication.
+    await directory.fence(aa.id);
+    assert.equal((await directory.get(aa.id))?.fenced,true);
+    assert.equal((await invite(aa,own.id)).invite,null);
+    // A read failure after the Registry transaction must not mask its reply.
+    const get=directory.get.bind(directory);
+    directory.get=async()=>{throw Error("directory unavailable");};
+    try{
+      const legacyPulse=await call(aa,"sync",syncBody);
+      assert.ok("needsHeartbeat" in legacyPulse&&legacyPulse.needsHeartbeat===false);
+      const modernPulse=await call(aa,"sync-v2",syncBody);
+      assert.ok("invitationSnapshot" in modernPulse&&modernPulse.invitationSnapshot===null);
+    }finally{directory.get=get;}
+    const repaired=await call(aa,"sync-v2",syncBody);
+    assert.ok("invitationSnapshot" in repaired&&repaired.invitationSnapshot);
+    assert.deepEqual(repaired.invitationSnapshot.invite,activeInvite);
+    assert.equal((await directory.get(aa.id))?.fenced,false);
     // The preceding sync checks deliberately advanced the fake clock.
     // Re-anchor to the real clock for the Resolver's strict one-hour
     // expiry validation; do not loosen the production validation.
@@ -193,7 +221,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(auth.verify("stale.signed",true),expect(403));
     control=controlService(registry,connector,auth,lookup);
     const internal=await listen(control);
-    resolver=resolverService("https://control.example.com",lookup,(input,init)=>fetch(String(input).replace("https://control.example.com",internal),init));
+    resolver=resolverService("https://control.example.com",lookup,async()=>{throw Error("Control offline");},undefined,directory);
     const publicOrigin=await listen(resolver);
     const post=(origin:string,path:string,data:object,token?:string)=>fetch(origin+path,{method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(data)});
     // Return a fresh route using the real resolver contract and never expose admin endpoints.
@@ -227,9 +255,22 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     const detail=await registry.detail(aa.id);const json=JSON.stringify(detail);
     for(const secret of [aa.secret,pa.enrollmentSecret,saved.credentialHash])assert.ok(secret&&!json.includes(secret));
     const nextId=randomUUID(),nextSecret=newSecret();
-    await call(aa,"rotate",{nextCredentialId:nextId,nextGeneration:2,nextCredential:nextSecret});
+    // Rotate the credential between the v2 authentication and its final
+    // response. The superseded request must not receive an invitation.
+    const readInvitation=directory.invitation.bind(directory);
+    directory.invitation=async(...args:Parameters<typeof readInvitation>)=>{
+      await call(aa,"rotate",{nextCredentialId:nextId,nextGeneration:2,nextCredential:nextSecret});
+      return readInvitation(...args);
+    };
+    try{
+      const stale=await call(aa,"sync-v2",syncBody);
+      assert.ok("invitationSnapshot" in stale&&stale.invitationSnapshot===null);
+    }finally{directory.invitation=readInvitation;}
     await assert.rejects(call(aa,"confirm"),expect(401));
     aa.credentialId=nextId;aa.generation=2;aa.secret=nextSecret;await call(aa,"confirm");
+    const currentPulse=await call(aa,"sync-v2",syncBody);
+    assert.ok("invitationSnapshot" in currentPulse&&currentPulse.invitationSnapshot);
+    assert.deepEqual(currentPulse.invitationSnapshot.invite,activeInvite);
     await call(bb,"confirm");
     now+=100000;
     assert.equal((await registry.detail(aa.id)).connection,"OFFLINE");
@@ -245,9 +286,22 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     await assert.rejects(resolve(a.route.code),expect(404));
     assert.equal((await db.routeCode.findUniqueOrThrow({where:{code:a.route.code}})).state,"REVOKED");
     assert.equal((await registry.detail(bb.id)).actualPaused,true);
+    // Simulate a Registry restore to before the already published rotation.
+    // Bootstrap must preserve the directory watermark and keep other NPPs available.
+    const latest=await db.routeCode.findFirstOrThrow({where:{instanceId:aa.id},orderBy:{revision:"desc"}});
+    await db.routeCode.delete({where:{code:latest.code}});
+    await db.routeCode.update({where:{code:beforeRotate.code},data:{state:"ACTIVE"}});
+    await projection.bootstrap();
+    assert.equal((await directory.get(aa.id))?.fenced,true);
+    assert.equal((await directory.get(bb.id))?.fenced,false);
+    await assert.rejects(resolve(beforeRotate.code),expect(404));
+    const recovered=await route(aa.id,"ROTATE");
+    assert.ok(typeof recovered.revision==="number"&&recovered.revision>latest.revision);
+    assert.equal((await directory.get(aa.id))?.fenced,false);
+    await assert.rejects(resolve(beforeRotate.code),expect(404));
   }finally{
     if(resolver)await close(resolver);if(control)await close(control);
-    await db.$disconnect();rmSync(dir,{recursive:true,force:true});
+    directoryClient.close();await db.$disconnect();rmSync(dir,{recursive:true,force:true});
   }
 });
 
