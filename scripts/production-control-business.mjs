@@ -18,7 +18,7 @@ export function businessConfig(env,plan){
 }
 export function businessServer(db,plan,admin,linkOrigin,resolverKey,projection){
  controlPlan(plan);
- const proof={status:'ready',instance:plan.instance,sourceSha:plan.sourceSha,schemaSha256:plan.sha256,businessEnabled:true,authEnabled:true};
+ const proof={status:'ready',instance:plan.instance,sourceSha:plan.sourceSha,schemaSha256:plan.sha256,businessEnabled:true,authEnabled:true,...(projection?{resolverDirectory:true}:{})};
  const server=controlService(new Registry(db,checkedOrigin(linkOrigin),undefined,projection),new Connector(db,undefined,projection),admin,secret(resolverKey),proof);
  return {server,proof};
 }

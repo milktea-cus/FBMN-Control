@@ -192,12 +192,24 @@ export class Registry {
     return result;
   }
   async resolve(value:unknown){
-    if(this.projection)return this.projection.directory.resolve(value);
+    // During handoff the old Resolver forwards here. Verify committed Registry
+    // authority too, so a previous Control writer cannot expose a stale route.
+    // The independent Resolver never calls this endpoint.
+    const projected=this.projection?await this.projection.directory.resolve(value):null;
     const b=object(value);exact(b,["code","protocolVersion"]);
     if(b.protocolVersion!==1)throw invalid();const c=code(b.code);
     const row=await this.db.routeCode.findUnique({where:{code:c},include:{instance:true}});
     if(!row||row.state!=="ACTIVE"||row.instance.actualPaused||row.instance.desiredPaused||!row.instance.enrolledAt)throw missing();
     const n=row.instance,m=readyInventory(expected(n)),issuer=String(m.neonAuthUrl).replace(/\/$/,"");
+    if(projected){
+      const current=await this.db.routeCode.findFirst({where:{instanceId:n.id},orderBy:{revision:"desc"}});
+      if(!n.lastHeartbeat||!owner(n)?.active||pendingOwner(n)||n.heartbeatCursor!==n.cursor||current?.code!==c||
+        await this.db.command.findFirst({where:{instanceId:n.id,status:"PENDING"}}))throw missing();
+      const p=projected.route;
+      if(p.instanceId!==n.id||p.code!==c||p.revision!==row.revision||p.name!==m.displayName||p.apiOrigin!==m.apiOrigin||
+        p.authIssuer!==issuer||p.imageOrigin!==m.imageOrigin||p.logoKey!==(n.logoKey??undefined))throw missing();
+      return projected;
+    }
     // Return ONLY the public v1 Customer contract, not registry/provider IDs.
     return {route:{status:"active",instanceId:n.id,code:c,name:m.displayName,apiOrigin:m.apiOrigin,
       authOrigin:checkedOrigin(new URL(issuer).origin),authIssuer:issuer,imageOrigin:m.imageOrigin,

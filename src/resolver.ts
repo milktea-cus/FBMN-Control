@@ -25,7 +25,7 @@ export function resolverService(controlOrigin:string,resolverSecret:string,trans
   checkedOrigin(controlOrigin);secret(resolverSecret);
   if(playSigner!==undefined&&!/^[a-f0-9]{64}$/.test(playSigner))throw invalid();
   return server(async(req,path,body,bearer)=>{
-    if(req.method==="GET"&&path==="/health")return {ok:true};
+    if(req.method==="GET"&&path==="/health")return {ok:true,...(directory?{directory:"independent"}:{})};
     if(req.method!=="POST"||path!=="/api/v1/resolve"||bearer!==undefined)throw missing();
     const b=object(body);exact(b,["code","protocolVersion"]);
     if(b.protocolVersion!==1||typeof b.code!=="string"||!/^[A-Z0-9][A-Z0-9_-]{2,47}$/.test(b.code))throw invalid();
