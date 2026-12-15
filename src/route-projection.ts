@@ -12,6 +12,7 @@ export class RouteProjection{
   fence(id:string){return this.directory.fence(id);}
   async reconcile(id:string){
     instanceId(id);
+    await this.directory.ready();
     return this.db.$transaction(async tx=>{
       const locked=await tx.$executeRawUnsafe('UPDATE "Instance" SET "verifiedAt"="verifiedAt" WHERE "id"=?',id);
       if(locked!==1)throw missing();
@@ -40,6 +41,7 @@ export class RouteProjection{
     },{timeout:10000});
   }
   async bootstrap(){
+    await this.directory.ready();
     const rows=await this.db.instance.findMany({select:{id:true},orderBy:{id:"asc"},take:1001});
     if(rows.length>1000)throw conflict();
     for(const row of rows)await this.reconcile(row.id);

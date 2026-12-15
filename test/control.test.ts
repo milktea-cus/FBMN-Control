@@ -182,6 +182,15 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     // Simulate a committed Registry change with a lost directory publication.
     await directory.fence(aa.id);
     assert.equal((await directory.get(aa.id))?.fenced,true);
+    // A read failure after the Registry transaction must not mask its reply.
+    const get=directory.get.bind(directory);
+    directory.get=async()=>{throw Error("directory unavailable");};
+    try{
+      const legacyPulse=await call(aa,"sync",syncBody);
+      assert.ok("needsHeartbeat" in legacyPulse&&legacyPulse.needsHeartbeat===false);
+      const modernPulse=await call(aa,"sync-v2",syncBody);
+      assert.ok("invitationSnapshot" in modernPulse&&modernPulse.invitationSnapshot===null);
+    }finally{directory.get=get;}
     const repaired=await call(aa,"sync-v2",syncBody);
     assert.ok("invitationSnapshot" in repaired&&repaired.invitationSnapshot);
     assert.deepEqual(repaired.invitationSnapshot.invite,activeInvite);
@@ -273,7 +282,7 @@ test("Two independent NPPs: target binding, durable one-time enroll, owner ACK/h
     assert.equal((await directory.get(bb.id))?.fenced,false);
     await assert.rejects(resolve(beforeRotate.code),expect(404));
     const recovered=await route(aa.id,"ROTATE");
-    assert.ok("revision" in recovered&&recovered.revision>latest.revision);
+    assert.ok(typeof recovered.revision==="number"&&recovered.revision>latest.revision);
     assert.equal((await directory.get(aa.id))?.fenced,false);
     await assert.rejects(resolve(beforeRotate.code),expect(404));
   }finally{

@@ -186,7 +186,7 @@ export class Registry {
       await this.projection?.fence(id);
       return next?{code:next.code,state:next.state,revision:next.revision}:{state:"REVOKED"};
     },{timeout:10000});
-    await this.projection?.reconcile(id);
+    if(await this.projection?.reconcile(id)===false&&action==="ACTIVATE")throw conflict();
     return result;
   }
   async resolve(value:unknown){

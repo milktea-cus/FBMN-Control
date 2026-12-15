@@ -175,9 +175,16 @@ export class Connector {
       }
       throw invalid();
     },{timeout:10000});
-    if(this.projection&&(reconcile||lightSync&&(await this.projection.directory.get(id))?.fenced))await this.projection.reconcile(id);
-    if(v2)return {...result,invitationSnapshot:"needsHeartbeat" in result&&result.needsHeartbeat===false?
-      await this.projection!.directory.invitation(id,snapshotOwner,linkOrigin!):null};
-    return result;
+    // A post-commit projection failure must not hide a valid Registry response.
+    // Pre-commit authority fences above remain mandatory; never bypass them.
+    let invitationSnapshot=null;
+    if(this.projection)try{
+      if(reconcile||lightSync&&(await this.projection.directory.get(id))?.fenced)await this.projection.reconcile(id);
+      if(v2&&"needsHeartbeat" in result&&result.needsHeartbeat===false)
+        invitationSnapshot=await this.projection.directory.invitation(id,snapshotOwner,linkOrigin!);
+    }catch{
+      console.warn("FBMN_RESOLVER_PROJECTION_UNAVAILABLE");
+    }
+    return v2?{...result,invitationSnapshot}:result;
   }
 }

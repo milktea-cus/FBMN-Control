@@ -49,18 +49,27 @@ const select="SELECT instance_id,version,fenced,route_revision,route_code,route_
 // History conflicts cannot be repaired by retrying the same Registry snapshot.
 export class RouteHistoryConflict extends Fault{constructor(){super(409,"state_conflict");}}
 export class ResolverDirectory{
+  private verified:Promise<void>|undefined;
   constructor(readonly db:Client){}
+  // Keep a failed verification retryable, without starting overlapping schema checks.
+  ready(){
+    if(!this.verified)this.verified=verifyDirectory(this.db).catch(error=>{this.verified=undefined;throw error;});
+    return this.verified;
+  }
   async get(id:string){
+    await this.ready();
     return decode((await this.db.execute({sql:select+" WHERE instance_id=?",args:[instanceId(id)]})).rows[0]);
   }
   // Before a restrictive or permissive registry mutation commits, mark its
   // old projection unavailable. A lost response or abandoned transaction
   // can only cause temporary denial, never restore an obsolete route.
   async fence(id:string){
+    await this.ready();
     await this.db.execute({sql:"INSERT INTO resolver_routes(instance_id,version,fenced,route_revision,route_state) VALUES(?,1,1,0,'PENDING') ON CONFLICT(instance_id) DO UPDATE SET version=version+1,fenced=1",args:[instanceId(id)]});
   }
   async publish(raw:DirectorySnapshot,expectedVersion:number){
     const s=normalize(raw);integer(expectedVersion,0);
+    await this.ready();
     const tx=await this.db.transaction("write");
     try{
       const old=decode((await tx.execute({sql:select+" WHERE instance_id=?",args:[s.instanceId]})).rows[0]);
@@ -99,7 +108,8 @@ export class ResolverDirectory{
   }
   async resolve(raw:unknown){
     const b=object(raw);exact(b,["code","protocolVersion"]);if(b.protocolVersion!==1)throw invalid();
-    const c=code(b.code),row=decode((await this.db.execute({sql:select+" WHERE route_code=?",args:[c]})).rows[0]);
+    const c=code(b.code);await this.ready();
+    const row=decode((await this.db.execute({sql:select+" WHERE route_code=?",args:[c]})).rows[0]);
     if(!row||row.fenced||!row.snapshot.route)throw missing();
     return {route:{...row.snapshot.route,expiresAt:new Date(Date.now()+3600000).toISOString()}};
   }
